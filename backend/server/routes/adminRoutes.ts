@@ -9,6 +9,7 @@ import {
 } from '../db/mongo.ts';
 import {
   AttendanceModel,
+  BroadcastModel,
   ContactInquiryModel,
   DeviceIntegrationModel,
   GymSettingsModel,
@@ -37,6 +38,7 @@ import {
   sendWhatsAppMessage,
 } from '../services/messagingService.ts';
 import { runDailyExpiryAndReminderJob } from '../services/schedulerService.ts';
+import { generatePaymentReceiptPdf } from '../services/receiptService.ts';
 import { addDuration, computeSubscriptionState, getNowIST, getTodayIST } from '../utils/time.ts';
 
 export const adminRouter = Router();
@@ -614,11 +616,13 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     notes: body.notes ? String(body.notes).trim() : null,
   });
 
+  let initialReceiptNo: string | null = null;
   if (amountPaid > 0) {
+    initialReceiptNo = await generateReceiptNumber();
     await PaymentModel.create({
       member_db_id: createdMember._id,
       subscription_id: createdSub._id,
-      receipt_number: await generateReceiptNumber(),
+      receipt_number: initialReceiptNo,
       amount: amountPaid,
       payment_method: paymentMethod,
       payment_date: todayIST,
@@ -628,6 +632,24 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     });
   }
 
+  const initialReceiptPdf =
+    initialReceiptNo && amountPaid > 0
+      ? generatePaymentReceiptPdf({
+          receiptNumber: initialReceiptNo,
+          paymentDate: todayIST,
+          memberId,
+          memberName: fullName,
+          mobile: cleanMobile,
+          planName,
+          paymentMethod,
+          referenceId: body.reference_id ? String(body.reference_id).trim() : null,
+          totalFee,
+          amountPaid,
+          pendingAmount,
+          notes: 'Initial membership payment',
+        })
+      : null;
+
   await createInAppAlert(
     'new_member',
     'New Member Registered',
@@ -635,6 +657,67 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     String(createdMember._id),
     String(createdSub._id),
   );
+
+  const memberEmail = createdMember.email ? String(createdMember.email).trim() : null;
+  if (memberEmail && (await getEmailConfigStatus()).configured) {
+    const welcomeBody = [
+      `Hello ${fullName}!`,
+      '',
+      `Welcome to TITAN X – Faridabad's Home of Strength!`,
+      `Your membership (${memberId}) has been registered.`,
+      '',
+      `Plan: ${planName}`,
+      `Start Date: ${startDate}`,
+      `Expiry Date: ${expiryDate}`,
+      `Total Fee: INR ${totalFee}`,
+      `Amount Paid: INR ${amountPaid}`,
+      initialReceiptNo ? `Receipt #: ${initialReceiptNo}` : null,
+      pendingAmount > 0 ? `Pending Balance: INR ${pendingAmount}` : null,
+      '',
+      `Gym Hours: Mon–Sat 5:00 AM – 11:00 PM · Sun 2:00 PM – 11:00 PM`,
+      `Thank you for training with us!`,
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n');
+
+    void sendEmailMessage({
+      memberDbId: String(createdMember._id),
+      subscriptionId: String(createdSub._id),
+      toEmail: memberEmail,
+      subject: `Welcome to TITAN X – Membership Confirmed (${memberId})`,
+      bodyText: welcomeBody,
+      attachments: initialReceiptPdf
+        ? [{ filename: `${initialReceiptNo}.pdf`, content: initialReceiptPdf, contentType: 'application/pdf' }]
+        : undefined,
+      type: 'welcome',
+      title: `Welcome Email (${memberId})`,
+      dedupeKey: `email:welcome:${String(createdSub._id)}`,
+    });
+  }
+
+  if (whatsappOptIn && (await getWhatsAppConfigStatus()).configured) {
+    const waBody = `Hello ${fullName}!\n\nWelcome to TITAN X! Your membership (${memberId}) is active on ${planName} until ${expiryDate}.${
+      initialReceiptNo ? `\nReceipt #: ${initialReceiptNo} · Paid: INR ${amountPaid}` : ''
+    }\n\nTITAN X – Faridabad's Home of Strength`;
+    void sendWhatsAppMessage({
+      memberDbId: String(createdMember._id),
+      subscriptionId: String(createdSub._id),
+      mobile: cleanMobile,
+      optIn: true,
+      messageBody: waBody,
+      attachment: initialReceiptPdf
+        ? {
+            filename: `${initialReceiptNo}.pdf`,
+            content: initialReceiptPdf,
+            contentType: 'application/pdf',
+            caption: waBody,
+          }
+        : undefined,
+      type: 'welcome',
+      title: `Welcome WhatsApp (${memberId})`,
+      dedupeKey: `whatsapp:welcome:${String(createdSub._id)}`,
+    });
+  }
 
   res.status(201).json({
     id: String(createdMember._id),
@@ -1039,6 +1122,24 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
     });
   }
 
+  const renewalReceiptPdf =
+    receiptNo && amountPaid > 0
+      ? generatePaymentReceiptPdf({
+          receiptNumber: receiptNo,
+          paymentDate: todayIST,
+          memberId: member.member_id,
+          memberName: member.full_name,
+          mobile: member.mobile,
+          planName,
+          paymentMethod,
+          referenceId: body.reference_id ? String(body.reference_id).trim() : null,
+          totalFee,
+          amountPaid,
+          pendingAmount,
+          notes: `Renewal payment for ${planName}`,
+        })
+      : null;
+
   await createInAppAlert(
     'subscription_renewed',
     'Subscription Renewed',
@@ -1068,6 +1169,14 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
       messageBody: msg,
       metaTemplateName: waTpl.meta_template_name,
       templateParams: [member.full_name, planName, expiryDate],
+      attachment: renewalReceiptPdf
+        ? {
+            filename: `${receiptNo}.pdf`,
+            content: renewalReceiptPdf,
+            contentType: 'application/pdf',
+            caption: msg,
+          }
+        : undefined,
       type: 'renewal_confirmation',
       title: `Renewal Confirmation (${member.member_id})`,
       dedupeKey: `whatsapp:renewal_confirmation:${newSubId}`,
@@ -1099,6 +1208,9 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
       toEmail: member.email,
       subject,
       bodyText,
+      attachments: renewalReceiptPdf
+        ? [{ filename: `${receiptNo}.pdf`, content: renewalReceiptPdf, contentType: 'application/pdf' }]
+        : undefined,
       type: 'renewal_confirmation',
       title: `Renewal Email (${member.member_id})`,
       dedupeKey: `email:renewal_confirmation:${newSubId}`,
@@ -1239,7 +1351,9 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
     _id: unknown;
     member_id: string;
     full_name: string;
+    mobile: string;
     email: string | null;
+    whatsapp_opt_in: boolean;
     deleted_at: Date | null;
   } | null;
 
@@ -1283,34 +1397,81 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
   sub.pending_amount = newPending;
   await sub.save();
 
-  if (send_receipt && mem.email && (await getEmailConfigStatus()).configured) {
-    const tpl = (await NotificationTemplateModel.findOne({
-      template_key: 'payment_receipt',
-      channel: 'email',
-    }).lean()) as { subject: string | null; body: string } | null;
+  if (send_receipt) {
+    const paymentReceiptPdf = generatePaymentReceiptPdf({
+      receiptNumber,
+      paymentDate: payDate,
+      memberId: mem.member_id,
+      memberName: mem.full_name,
+      mobile: mem.mobile,
+      planName: sub.plan_name,
+      paymentMethod: safeMethod,
+      referenceId: reference_id?.trim() || null,
+      totalFee: sub.total_fee,
+      amountPaid: amt,
+      pendingAmount: newPending,
+      notes: notes?.trim() || null,
+    });
 
-    if (tpl) {
-      const bodyText = interpolateTemplate(tpl.body, {
-        member_name: mem.full_name,
-        member_id: mem.member_id,
-        plan_name: sub.plan_name,
-        expiry_date: sub.expiry_date,
-        amount_paid: amt,
-        payment_date: payDate,
-        receipt_number: receiptNumber,
-      });
-      const subject = interpolateTemplate(tpl.subject || 'TITAN X Payment Receipt', {
-        member_name: mem.full_name,
-        receipt_number: receiptNumber,
-      });
+    if (mem.email && (await getEmailConfigStatus()).configured) {
+      const tpl = (await NotificationTemplateModel.findOne({
+        template_key: 'payment_receipt',
+        channel: 'email',
+      }).lean()) as { subject: string | null; body: string } | null;
+
+      const bodyText = tpl
+        ? interpolateTemplate(tpl.body, {
+            member_name: mem.full_name,
+            member_id: mem.member_id,
+            plan_name: sub.plan_name,
+            expiry_date: sub.expiry_date,
+            amount_paid: amt,
+            payment_date: payDate,
+            receipt_number: receiptNumber,
+          })
+        : `Hello ${mem.full_name}!\n\nWe have received your payment of INR ${amt} on ${payDate}.\nReceipt #: ${receiptNumber}\nPlan: ${sub.plan_name}\nRemaining Balance: INR ${newPending}\n\nThank you,\nTITAN X – Faridabad's Home of Strength`;
+
+      const subject = tpl
+        ? interpolateTemplate(tpl.subject || 'TITAN X Payment Receipt', {
+            member_name: mem.full_name,
+            receipt_number: receiptNumber,
+          })
+        : `TITAN X Payment Receipt – ${receiptNumber}`;
+
       void sendEmailMessage({
         memberDbId: String(mem._id),
         subscriptionId: String(sub._id),
         toEmail: mem.email,
         subject,
         bodyText,
+        attachments: [
+          {
+            filename: `${receiptNumber}.pdf`,
+            content: paymentReceiptPdf,
+            contentType: 'application/pdf',
+          },
+        ],
         type: 'payment_receipt',
         title: `Payment Receipt ${receiptNumber}`,
+      });
+    }
+
+    if (mem.whatsapp_opt_in && (await getWhatsAppConfigStatus()).configured) {
+      const waMsg = `Hello ${mem.full_name}!\n\nPayment received at TITAN X.\nReceipt #: ${receiptNumber}\nAmount Paid: INR ${amt}\nPlan: ${sub.plan_name}\nPending Balance: INR ${newPending}\n\nThank you!`;
+      void sendWhatsAppMessage({
+        memberDbId: String(mem._id),
+        subscriptionId: String(sub._id),
+        mobile: mem.mobile,
+        optIn: true,
+        messageBody: waMsg,
+        attachment: {
+          filename: `${receiptNumber}.pdf`,
+          content: paymentReceiptPdf,
+          contentType: 'application/pdf',
+          caption: waMsg,
+        },
+        type: 'payment_receipt',
+        title: `WhatsApp Receipt ${receiptNumber}`,
       });
     }
   }
@@ -1463,7 +1624,11 @@ adminRouter.get('/notifications', async (req, res) => {
   const status = String(req.query.status || 'all');
 
   const query: Record<string, unknown> = {};
-  if (channel !== 'all') query.channel = channel;
+  if (channel === 'logs') {
+    query.channel = { $in: ['whatsapp', 'email'] };
+  } else if (channel !== 'all') {
+    query.channel = channel;
+  }
   if (status !== 'all') query.status = status;
 
   const rows = (await NotificationModel.find(query)
@@ -1514,6 +1679,294 @@ adminRouter.post('/notifications/mark-read', async (req, res) => {
     );
   }
   res.json({ ok: true });
+});
+
+adminRouter.delete('/notifications', async (req, res) => {
+  const scope = String(req.query.scope || 'read');
+  if (scope === 'all') {
+    await NotificationModel.deleteMany({ channel: 'in_app' });
+  } else {
+    await NotificationModel.deleteMany({ channel: 'in_app', status: 'read' });
+  }
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/notifications/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    res.status(404).json({ error: 'Notification not found' });
+    return;
+  }
+  await NotificationModel.deleteOne({ _id: id, channel: 'in_app' });
+  res.json({ ok: true });
+});
+
+type BroadcastAudience = 'all' | 'active' | 'expiring_soon' | 'expired' | 'pending_dues';
+
+async function getAudienceMembers(audience: BroadcastAudience): Promise<
+  Array<{
+    _id: string;
+    member_id: string;
+    full_name: string;
+    mobile: string;
+    email: string | null;
+    whatsapp_opt_in: boolean;
+    plan_name: string;
+    expiry_date: string;
+    pending_amount: number;
+    computed_status: string;
+  }>
+> {
+  const todayIST = getTodayIST();
+  const members = (await MemberModel.find({ deleted_at: null })
+    .sort({ full_name: 1 })
+    .lean()) as Array<Record<string, unknown>>;
+
+  const subs = (await SubscriptionModel.find({ is_current: true }).lean()) as Array<
+    Record<string, unknown>
+  >;
+  const subByMember = new Map<string, Record<string, unknown>>();
+  for (const s of subs) {
+    subByMember.set(String(s.member_db_id), s);
+  }
+
+  const enriched = members.map((m) => {
+    const sub = subByMember.get(String(m._id));
+    const pendingAmt = sub ? Number(sub.pending_amount || 0) : 0;
+    const computed = sub
+      ? computeSubscriptionState(
+          {
+            expiry_date: String(sub.expiry_date),
+            pending_amount: pendingAmt,
+            status_override: sub.status_override ? String(sub.status_override) : null,
+          },
+          todayIST,
+        )
+      : { status: 'No Plan', daysRemaining: 0 };
+
+    return {
+      _id: String(m._id),
+      member_id: String(m.member_id),
+      full_name: String(m.full_name),
+      mobile: String(m.mobile),
+      email: m.email ? String(m.email) : null,
+      whatsapp_opt_in: Boolean(m.whatsapp_opt_in),
+      plan_name: sub ? String(sub.plan_name) : '',
+      expiry_date: sub ? String(sub.expiry_date) : '',
+      pending_amount: pendingAmt,
+      computed_status: computed.status,
+    };
+  });
+
+  if (audience === 'all') return enriched;
+  if (audience === 'active') {
+    return enriched.filter(
+      (m) =>
+        m.computed_status === 'Active' ||
+        m.computed_status === 'Expiring Soon' ||
+        m.computed_status === 'Pending Payment',
+    );
+  }
+  if (audience === 'expiring_soon') {
+    return enriched.filter((m) => m.computed_status === 'Expiring Soon');
+  }
+  if (audience === 'pending_dues') {
+    return enriched.filter((m) => m.pending_amount > 0);
+  }
+  return enriched.filter((m) => m.computed_status === 'Expired');
+}
+
+adminRouter.get('/notifications/broadcasts', async (_req, res) => {
+  const [broadcastsRaw, allMembers] = await Promise.all([
+    BroadcastModel.find().sort({ created_at: -1, _id: -1 }).limit(50).lean(),
+    getAudienceMembers('all'),
+  ]);
+
+  const countGroup = (list: typeof allMembers) => ({
+    total: list.length,
+    email: list.filter((m) => Boolean(m.email?.trim())).length,
+    whatsapp: list.filter((m) => m.whatsapp_opt_in && Boolean(m.mobile?.trim())).length,
+  });
+
+  res.json({
+    broadcasts: (broadcastsRaw as Array<Record<string, unknown>>).map((b) => ({
+      id: String(b._id),
+      title: String(b.title),
+      message: String(b.message),
+      audience: String(b.audience),
+      channels: (b.channels as string[]) || [],
+      attachment_name: b.attachment_name ? String(b.attachment_name) : null,
+      target_count: Number(b.target_count || 0),
+      sent_count: Number(b.sent_count || 0),
+      failed_count: Number(b.failed_count || 0),
+      skipped_count: Number(b.skipped_count || 0),
+      created_by: String(b.created_by || 'admin'),
+      created_at: b.created_at,
+    })),
+    audienceCounts: {
+      all: countGroup(allMembers),
+      active: countGroup(
+        allMembers.filter(
+          (m) =>
+            m.computed_status === 'Active' ||
+            m.computed_status === 'Expiring Soon' ||
+            m.computed_status === 'Pending Payment',
+        ),
+      ),
+      expiring_soon: countGroup(allMembers.filter((m) => m.computed_status === 'Expiring Soon')),
+      expired: countGroup(allMembers.filter((m) => m.computed_status === 'Expired')),
+      pending_dues: countGroup(allMembers.filter((m) => m.pending_amount > 0)),
+    },
+  });
+});
+
+adminRouter.post('/notifications/broadcast', async (req: AuthenticatedRequest, res) => {
+  const { title, message, audience, channels, attachment } = req.body as {
+    title?: string;
+    message?: string;
+    audience?: BroadcastAudience;
+    channels?: Array<'in_app' | 'whatsapp' | 'email'>;
+    attachment?: {
+      filename?: string;
+      contentBase64?: string;
+      contentType?: string;
+    } | null;
+  };
+
+  const cleanTitle = title?.trim() || '';
+  const cleanMessage = message?.trim() || '';
+  const targetAudience: BroadcastAudience =
+    audience && ['all', 'active', 'expiring_soon', 'expired', 'pending_dues'].includes(audience)
+      ? audience
+      : 'all';
+  const selectedChannels = Array.isArray(channels)
+    ? channels.filter((c): c is 'in_app' | 'whatsapp' | 'email' =>
+        ['in_app', 'whatsapp', 'email'].includes(c),
+      )
+    : [];
+
+  if (!cleanTitle) {
+    res.status(400).json({ error: 'Broadcast title is required.' });
+    return;
+  }
+  if (!cleanMessage) {
+    res.status(400).json({ error: 'Broadcast message is required.' });
+    return;
+  }
+  if (selectedChannels.length === 0) {
+    res.status(400).json({ error: 'Select at least one delivery channel.' });
+    return;
+  }
+
+  const inMemoryAttachment =
+    attachment?.filename && attachment?.contentBase64
+      ? {
+          filename: String(attachment.filename).trim(),
+          content: Buffer.from(String(attachment.contentBase64), 'base64'),
+          contentType: attachment.contentType ? String(attachment.contentType) : 'application/octet-stream',
+        }
+      : null;
+
+  const members = await getAudienceMembers(targetAudience);
+  let sentCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+
+  if (selectedChannels.includes('in_app')) {
+    await createInAppAlert(
+      'broadcast',
+      `Broadcast: ${cleanTitle}`,
+      `${cleanMessage}${inMemoryAttachment ? ` [Attachment: ${inMemoryAttachment.filename}]` : ''} (Audience: ${targetAudience.replace('_', ' ')} · ${members.length} members)`,
+    );
+    sentCount += 1;
+  }
+
+  const sendExternal =
+    selectedChannels.includes('email') || selectedChannels.includes('whatsapp');
+
+  if (sendExternal && members.length > 0) {
+    for (const member of members) {
+      const personalized = interpolateTemplate(cleanMessage, {
+        member_name: member.full_name,
+        member_id: member.member_id,
+        plan_name: member.plan_name,
+        expiry_date: member.expiry_date,
+        pending_amount: member.pending_amount,
+      });
+
+      if (selectedChannels.includes('email')) {
+        if (!member.email?.trim()) {
+          skippedCount += 1;
+        } else {
+          const emailRes = await sendEmailMessage({
+            memberDbId: member._id,
+            toEmail: member.email,
+            subject: cleanTitle,
+            bodyText: personalized,
+            attachments: inMemoryAttachment ? [inMemoryAttachment] : undefined,
+            type: 'broadcast',
+            title: `Broadcast: ${cleanTitle}`,
+          });
+          if (emailRes.ok) sentCount += 1;
+          else failedCount += 1;
+        }
+      }
+
+      if (selectedChannels.includes('whatsapp')) {
+        if (!member.whatsapp_opt_in || !member.mobile?.trim()) {
+          skippedCount += 1;
+        } else {
+          const waRes = await sendWhatsAppMessage({
+            memberDbId: member._id,
+            mobile: member.mobile,
+            optIn: member.whatsapp_opt_in,
+            messageBody: personalized,
+            attachment: inMemoryAttachment
+              ? {
+                  ...inMemoryAttachment,
+                  caption: personalized,
+                }
+              : undefined,
+            type: 'broadcast',
+            title: `Broadcast: ${cleanTitle}`,
+          });
+          if (waRes.ok) sentCount += 1;
+          else failedCount += 1;
+        }
+      }
+    }
+  }
+
+  const created = await BroadcastModel.create({
+    title: cleanTitle,
+    message: cleanMessage,
+    audience: targetAudience,
+    channels: selectedChannels,
+    attachment_name: inMemoryAttachment?.filename || null,
+    target_count: members.length,
+    sent_count: sentCount,
+    failed_count: failedCount,
+    skipped_count: skippedCount,
+    created_by: req.admin?.name || 'admin',
+  });
+
+  res.status(201).json({
+    ok: true,
+    broadcast: {
+      id: String(created._id),
+      title: created.title,
+      message: created.message,
+      audience: created.audience,
+      channels: created.channels,
+      attachment_name: created.attachment_name || null,
+      target_count: created.target_count,
+      sent_count: created.sent_count,
+      failed_count: created.failed_count,
+      skipped_count: created.skipped_count,
+      created_by: created.created_by,
+      created_at: created.created_at,
+    },
+  });
 });
 
 adminRouter.get('/templates', async (_req, res) => {
@@ -1568,10 +2021,11 @@ adminRouter.put('/templates/:id', async (req, res) => {
 });
 
 adminRouter.post('/reminders/manual', async (req, res) => {
-  const { member_db_id, channel, custom_message } = req.body as {
+  const { member_db_id, channel, custom_message, reminder_type } = req.body as {
     member_db_id?: string;
     channel?: 'whatsapp' | 'email';
     custom_message?: string;
+    reminder_type?: 'general' | 'due';
   };
 
   if (!member_db_id || !isValidObjectId(String(member_db_id))) {
@@ -1596,30 +2050,45 @@ adminRouter.post('/reminders/manual', async (req, res) => {
   const currentSub = (await SubscriptionModel.findOne({
     member_db_id: member._id,
     is_current: true,
-  }).lean()) as { _id: unknown; plan_name: string; expiry_date: string } | null;
+  }).lean()) as {
+    _id: unknown;
+    plan_name: string;
+    expiry_date: string;
+    pending_amount?: number;
+  } | null;
 
   const todayIST = getTodayIST();
+  const pendingAmt = Number(currentSub?.pending_amount || 0);
   const state = currentSub?.expiry_date
-    ? computeSubscriptionState({ expiry_date: currentSub.expiry_date, pending_amount: 0 }, todayIST)
+    ? computeSubscriptionState({ expiry_date: currentSub.expiry_date, pending_amount: pendingAmt }, todayIST)
     : { daysRemaining: 0 };
 
+  const isDueReminder = reminder_type === 'due';
   const defaultMsg =
     custom_message?.trim() ||
-    `Hello ${member.full_name}!\n\nThis is a reminder from TITAN X regarding your ${
-      currentSub?.plan_name || 'gym'
-    } membership${
-      currentSub?.expiry_date ? ` (valid until ${currentSub.expiry_date})` : ''
-    }.\n\nPlease contact us at 9217258251 for assistance.\n\nTITAN X – Faridabad's Home of Strength`;
+    (isDueReminder
+      ? `Hello ${member.full_name}!\n\nThis is a friendly reminder from TITAN X to clear your pending membership due of INR ${pendingAmt.toLocaleString('en-IN')} for ${
+          currentSub?.plan_name || 'your gym plan'
+        } (${member.member_id}).\n\nPlease clear the balance at the front desk or call 9217258251.\n\nTITAN X – Faridabad's Home of Strength`
+      : `Hello ${member.full_name}!\n\nThis is a reminder from TITAN X regarding your ${
+          currentSub?.plan_name || 'gym'
+        } membership${
+          currentSub?.expiry_date ? ` (valid until ${currentSub.expiry_date})` : ''
+        }.\n\nPlease contact us at 9217258251 for assistance.\n\nTITAN X – Faridabad's Home of Strength`);
 
   if (channel === 'email') {
     const result = await sendEmailMessage({
       memberDbId: String(member._id),
       subscriptionId: currentSub ? String(currentSub._id) : null,
       toEmail: member.email,
-      subject: `TITAN X Membership Update – ${member.member_id}`,
+      subject: isDueReminder
+        ? `TITAN X Pending Fee Reminder (${member.member_id}) – INR ${pendingAmt.toLocaleString('en-IN')}`
+        : `TITAN X Membership Update – ${member.member_id}`,
       bodyText: defaultMsg,
-      type: 'manual_reminder',
-      title: `Manual Email (${member.member_id})`,
+      type: isDueReminder ? 'due_reminder' : 'manual_reminder',
+      title: isDueReminder
+        ? `Due Reminder Email (${member.member_id})`
+        : `Manual Email (${member.member_id})`,
     });
     res.status(result.ok ? 200 : 400).json(result);
     return;
@@ -1632,8 +2101,10 @@ adminRouter.post('/reminders/manual', async (req, res) => {
     mobile: member.mobile,
     optIn: Boolean(member.whatsapp_opt_in),
     messageBody: defaultMsg,
-    type: 'manual_reminder',
-    title: `Manual WhatsApp (${member.member_id})`,
+    type: isDueReminder ? 'due_reminder' : 'manual_reminder',
+    title: isDueReminder
+      ? `Due Reminder WhatsApp (${member.member_id})`
+      : `Manual WhatsApp (${member.member_id})`,
     templateParams: [
       member.full_name,
       currentSub?.expiry_date || todayIST,

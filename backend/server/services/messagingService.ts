@@ -20,6 +20,7 @@ export interface TemplateContext {
   days_remaining?: number | string;
   plan_name?: string;
   amount_paid?: number | string;
+  pending_amount?: number | string;
   payment_date?: string;
   receipt_number?: string;
 }
@@ -34,6 +35,7 @@ export function interpolateTemplate(template: string, ctx: TemplateContext): str
     days_remaining: String(ctx.days_remaining ?? ''),
     plan_name: ctx.plan_name || '',
     amount_paid: String(ctx.amount_paid ?? ''),
+    pending_amount: String(ctx.pending_amount ?? ''),
     payment_date: readablePayDate,
     receipt_number: ctx.receipt_number || '',
   };
@@ -141,6 +143,12 @@ export async function sendWhatsAppMessage(params: {
   messageBody: string;
   metaTemplateName?: string | null;
   templateParams?: string[];
+  attachment?: {
+    filename: string;
+    content: Buffer;
+    contentType?: string;
+    caption?: string;
+  };
   type: string;
   title: string;
   dedupeKey?: string;
@@ -192,30 +200,82 @@ export async function sendWhatsAppMessage(params: {
   const toPhone = normalizeIndianPhone(params.mobile);
   const endpoint = `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}/messages`;
 
-  const payload = params.metaTemplateName
-    ? {
-        messaging_product: 'whatsapp',
-        to: toPhone,
-        type: 'template',
-        template: {
-          name: params.metaTemplateName,
-          language: { code: 'en' },
-          components: params.templateParams?.length
-            ? [
-                {
-                  type: 'body',
-                  parameters: params.templateParams.map((p) => ({ type: 'text', text: p })),
-                },
-              ]
-            : undefined,
+  let uploadedMediaId: string | null = null;
+  if (params.attachment) {
+    try {
+      const mediaForm = new FormData();
+      mediaForm.append('messaging_product', 'whatsapp');
+      const mimeType = params.attachment.contentType || 'application/pdf';
+      mediaForm.append('type', mimeType);
+      mediaForm.append(
+        'file',
+        new Blob([new Uint8Array(params.attachment.content)], { type: mimeType }),
+        params.attachment.filename,
+      );
+
+      const mediaResp = await fetch(
+        `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}/media`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: mediaForm,
         },
+      );
+      if (mediaResp.ok) {
+        const mediaJson = (await mediaResp.json().catch(() => ({}))) as { id?: string };
+        uploadedMediaId = mediaJson.id || null;
       }
-    : {
-        messaging_product: 'whatsapp',
-        to: toPhone,
-        type: 'text',
-        text: { body: params.messageBody },
-      };
+    } catch {
+      uploadedMediaId = null;
+    }
+  }
+
+  const isImageAttachment = Boolean(params.attachment?.contentType?.startsWith('image/'));
+  const payload = uploadedMediaId && params.attachment
+    ? isImageAttachment
+      ? {
+          messaging_product: 'whatsapp',
+          to: toPhone,
+          type: 'image',
+          image: {
+            id: uploadedMediaId,
+            caption: params.attachment.caption || params.messageBody,
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          to: toPhone,
+          type: 'document',
+          document: {
+            id: uploadedMediaId,
+            filename: params.attachment.filename,
+            caption: params.attachment.caption || params.messageBody,
+          },
+        }
+    : params.metaTemplateName
+      ? {
+          messaging_product: 'whatsapp',
+          to: toPhone,
+          type: 'template',
+          template: {
+            name: params.metaTemplateName,
+            language: { code: 'en' },
+            components: params.templateParams?.length
+              ? [
+                  {
+                    type: 'body',
+                    parameters: params.templateParams.map((p) => ({ type: 'text', text: p })),
+                  },
+                ]
+              : undefined,
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          to: toPhone,
+          type: 'text',
+          text: { body: params.messageBody },
+        };
 
   try {
     const resp = await fetch(endpoint, {
@@ -285,12 +345,27 @@ export async function sendWhatsAppMessage(params: {
   }
 }
 
+function formatFromHeader(fromName: string, fromAddress: string): string {
+  const cleanedAddress = fromAddress.trim().replace(/^["']|["']$/g, '');
+  const bracketMatch = /<([^<>]+)>/.exec(cleanedAddress);
+  const emailOnly = (bracketMatch ? bracketMatch[1] : cleanedAddress).trim();
+  const safeName = fromName.replace(/["<>]/g, '').trim();
+  return safeName ? `${safeName} <${emailOnly}>` : emailOnly;
+}
+
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
 export async function sendEmailMessage(params: {
   memberDbId?: string | null;
   subscriptionId?: string | null;
   toEmail: string | null | undefined;
   subject: string;
   bodyText: string;
+  attachments?: EmailAttachment[];
   type: string;
   title: string;
   dedupeKey?: string;
@@ -332,15 +407,24 @@ export async function sendEmailMessage(params: {
     `;
 
     let externalMessageId: string | undefined;
+    const fromHeader = formatFromHeader(config.fromName, config.fromAddress);
 
     if (config.provider === 'resend') {
       const resend = new Resend(process.env.RESEND_API_KEY!.trim());
       const { data, error } = await resend.emails.send({
-        from: `"${config.fromName}" <${config.fromAddress}>`,
+        from: fromHeader,
         to: [params.toEmail.trim()],
         subject: params.subject,
         text: params.bodyText,
         html: htmlBody,
+        ...(params.attachments?.length
+          ? {
+              attachments: params.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content,
+              })),
+            }
+          : {}),
       });
       if (error) {
         throw new Error(error.message);
@@ -370,11 +454,20 @@ export async function sendEmailMessage(params: {
             });
 
       const info = await transporter.sendMail({
-        from: `"${config.fromName}" <${config.fromAddress}>`,
+        from: fromHeader,
         to: params.toEmail.trim(),
         subject: params.subject,
         text: params.bodyText,
         html: htmlBody,
+        ...(params.attachments?.length
+          ? {
+              attachments: params.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content,
+                contentType: att.contentType || 'application/pdf',
+              })),
+            }
+          : {}),
       });
       externalMessageId = info.messageId;
     }

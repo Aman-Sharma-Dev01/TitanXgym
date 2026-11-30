@@ -180,6 +180,29 @@ export interface DashboardPayload {
   }>;
 }
 
+export interface BroadcastRecord {
+  id: string;
+  title: string;
+  message: string;
+  audience: 'all' | 'active' | 'expiring_soon' | 'expired' | 'pending_dues';
+  channels: Array<'in_app' | 'whatsapp' | 'email'>;
+  attachment_name?: string | null;
+  target_count: number;
+  sent_count: number;
+  failed_count: number;
+  skipped_count: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface BroadcastAudienceCounts {
+  all: { total: number; email: number; whatsapp: number };
+  active: { total: number; email: number; whatsapp: number };
+  expiring_soon: { total: number; email: number; whatsapp: number };
+  expired: { total: number; email: number; whatsapp: number };
+  pending_dues: { total: number; email: number; whatsapp: number };
+}
+
 export interface AdminUser {
   id: string;
   name: string;

@@ -187,6 +187,27 @@ const schedulerRunSchema = new Schema({
   ran_at: { type: Date, default: Date.now },
 });
 
+const broadcastSchema = new Schema(
+  {
+    title: { type: String, required: true, trim: true },
+    message: { type: String, required: true },
+    audience: {
+      type: String,
+      enum: ['all', 'active', 'expiring_soon', 'expired', 'pending_dues'],
+      default: 'all',
+    },
+    channels: { type: [String], default: ['in_app'] },
+    attachment_name: { type: String, default: null },
+    target_count: { type: Number, default: 0 },
+    sent_count: { type: Number, default: 0 },
+    failed_count: { type: Number, default: 0 },
+    skipped_count: { type: Number, default: 0 },
+    created_by: { type: String, default: 'admin' },
+  },
+  { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
+);
+broadcastSchema.index({ created_at: -1 });
+
 const counterSchema = new Schema({
   _id: { type: String, required: true },
   seq: { type: Number, default: 0 },
@@ -215,4 +236,6 @@ export const ContactInquiryModel =
   mongoose.models.ContactInquiry || mongoose.model('ContactInquiry', contactInquirySchema);
 export const SchedulerRunModel =
   mongoose.models.SchedulerRun || mongoose.model('SchedulerRun', schedulerRunSchema);
+export const BroadcastModel =
+  mongoose.models.Broadcast || mongoose.model('Broadcast', broadcastSchema);
 export const CounterModel = mongoose.models.Counter || mongoose.model('Counter', counterSchema);

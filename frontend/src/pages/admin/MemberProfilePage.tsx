@@ -216,20 +216,29 @@ export const MemberProfilePage: React.FC = () => {
     }
   };
 
-  const handleSendManualReminder = async (channel: 'whatsapp' | 'email') => {
+  const handleSendManualReminder = async (
+    channel: 'whatsapp' | 'email',
+    reminderType: 'general' | 'due' = 'general',
+  ) => {
     if (!member) return;
     try {
       const res = await apiFetch<{ ok: boolean; error?: string; waLink?: string }>(
         '/api/admin/reminders/manual',
         {
           method: 'POST',
-          body: JSON.stringify({ member_db_id: member.id, channel }),
+          body: JSON.stringify({
+            member_db_id: member.id,
+            channel,
+            reminder_type: reminderType,
+          }),
         },
       );
       setToast({
         ok: res.ok,
         msg: res.ok
-          ? `${channel === 'whatsapp' ? 'WhatsApp' : 'Email'} reminder sent.`
+          ? `${channel === 'whatsapp' ? 'WhatsApp' : 'Email'} ${
+              reminderType === 'due' ? 'due reminder' : 'reminder'
+            } sent.`
           : res.error || 'Delivery failed.',
         waLink: res.waLink,
       });
@@ -442,6 +451,27 @@ export const MemberProfilePage: React.FC = () => {
               <Mail className="h-3.5 w-3.5" />
               Send Email Reminder
             </button>
+            {currentSub && currentSub.pending_amount > 0 && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleSendManualReminder('email', 'due')}
+                  disabled={!member.email}
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 py-2 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                >
+                  <Mail className="h-3 w-3" />
+                  Clear Due (Email)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSendManualReminder('whatsapp', 'due')}
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 py-2 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                >
+                  <Send className="h-3 w-3" />
+                  Clear Due (WA)
+                </button>
+              </div>
+            )}
             <a
               href={buildWaLink(
                 member.mobile,

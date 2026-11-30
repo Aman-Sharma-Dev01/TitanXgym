@@ -202,7 +202,7 @@ export async function generateNextMemberId(): Promise<string> {
   const counter = await CounterModel.findByIdAndUpdate(
     'member_id',
     { $inc: { seq: 1 } },
-    { new: true, upsert: true },
+    { returnDocument: 'after', upsert: true },
   );
   return `TX${String(counter?.seq || 1).padStart(4, '0')}`;
 }
@@ -215,7 +215,7 @@ export async function generateReceiptNumber(): Promise<string> {
   const counter = await CounterModel.findByIdAndUpdate(
     'receipt_seq',
     { $inc: { seq: 1 } },
-    { new: true, upsert: true },
+    { returnDocument: 'after', upsert: true },
   );
   const seq = String(counter?.seq || 1).padStart(4, '0');
   return `TXR-${y}${m}${d}-${seq}`;
