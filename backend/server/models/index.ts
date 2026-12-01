@@ -81,19 +81,6 @@ const paymentSchema = new Schema(
   { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
 );
 
-const attendanceSchema = new Schema(
-  {
-    member_db_id: { type: Schema.Types.ObjectId, ref: 'Member', required: true, index: true },
-    attendance_date: { type: String, required: true, index: true },
-    check_in_time: { type: String, required: true },
-    check_out_time: { type: String, default: null },
-    source: { type: String, enum: ['manual', 'biometric_hikvision'], default: 'manual' },
-    device_id: { type: Schema.Types.ObjectId, ref: 'DeviceIntegration', default: null },
-    notes: { type: String, default: null },
-  },
-  { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
-);
-
 const notificationSchema = new Schema(
   {
     type: { type: String, required: true },
@@ -220,8 +207,6 @@ export const MembershipPlanModel =
 export const SubscriptionModel =
   mongoose.models.Subscription || mongoose.model('Subscription', subscriptionSchema);
 export const PaymentModel = mongoose.models.Payment || mongoose.model('Payment', paymentSchema);
-export const AttendanceModel =
-  mongoose.models.Attendance || mongoose.model('Attendance', attendanceSchema);
 export const NotificationModel =
   mongoose.models.Notification || mongoose.model('Notification', notificationSchema);
 export const NotificationTemplateModel =

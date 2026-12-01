@@ -249,8 +249,8 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
       </div>
 
       {/* Advanced Filters */}
-      <div className="grid gap-3 rounded-lg border border-white/10 bg-[#151515] p-4 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="relative lg:col-span-2">
+      <div className="grid grid-cols-1 gap-3 rounded-lg border border-white/10 bg-[#151515] p-4 sm:grid-cols-2 lg:grid-cols-12">
+        <div className="relative min-w-0 sm:col-span-2 lg:col-span-4">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#A0A0A0]" />
           <input
             type="search"
@@ -263,7 +263,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
         <select
           value={planId}
           onChange={(e) => setPlanId(e.target.value)}
-          className="rounded-md border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white"
+          className="w-full min-w-0 rounded-md border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white lg:col-span-2"
         >
           <option value="">All Plans</option>
           {plans.map((p) => (
@@ -275,28 +275,26 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
         <select
           value={paymentStatus}
           onChange={(e) => setPaymentStatus(e.target.value)}
-          className="rounded-md border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white"
+          className="w-full min-w-0 rounded-md border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white lg:col-span-2"
         >
           <option value="all">All Payment States</option>
           <option value="paid">Fully Paid</option>
           <option value="pending">Pending Dues</option>
         </select>
-        <div className="flex items-center gap-2">
-          <input
-            type="date"
-            value={expFrom}
-            onChange={(e) => setExpFrom(e.target.value)}
-            title="Expiry From"
-            className="w-full rounded-md border border-white/10 bg-[#080808] px-2 py-2 text-xs text-white"
-          />
-          <input
-            type="date"
-            value={expTo}
-            onChange={(e) => setExpTo(e.target.value)}
-            title="Expiry To"
-            className="w-full rounded-md border border-white/10 bg-[#080808] px-2 py-2 text-xs text-white"
-          />
-        </div>
+        <input
+          type="date"
+          value={expFrom}
+          onChange={(e) => setExpFrom(e.target.value)}
+          title="Expiry From"
+          className="w-full min-w-0 rounded-md border border-white/10 bg-[#080808] px-2.5 py-2 text-xs text-white lg:col-span-2"
+        />
+        <input
+          type="date"
+          value={expTo}
+          onChange={(e) => setExpTo(e.target.value)}
+          title="Expiry To"
+          className="w-full min-w-0 rounded-md border border-white/10 bg-[#080808] px-2.5 py-2 text-xs text-white lg:col-span-2"
+        />
       </div>
 
       {/* Table */}

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Eye, MessageCircle, Plus, Search, Trash2 } from 'lucide-react';
-import { apiFetch, buildWaLink, formatDateIN, formatINR } from '../../lib/api';
+import { Download, Eye, FileSpreadsheet, MessageCircle, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { apiDownload, apiFetch, buildWaLink, formatDateIN, formatINR } from '../../lib/api';
 import { StatusLabel } from '../../components/StatusBadge';
 import type { MemberRecord } from '../../types/gym';
 
@@ -11,6 +11,18 @@ export const MembersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [deleteTarget, setDeleteTarget] = useState<MemberRecord | null>(null);
+
+  // Bulk Import state
+  const [importOpen, setImportOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<{
+    totalRows: number;
+    importedCount: number;
+    skippedCount: number;
+    failedCount: number;
+    issues: Array<{ row: number; name: string; mobile: string; status: 'skipped' | 'failed'; reason: string }>;
+  } | null>(null);
 
   const loadMembers = useCallback(async () => {
     setLoading(true);
@@ -39,6 +51,47 @@ export const MembersPage: React.FC = () => {
     await loadMembers();
   };
 
+  const handleBulkFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    setImportResult(null);
+    setImporting(true);
+
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          resolve(res.includes(',') ? res.split(',')[1] : res);
+        };
+        reader.onerror = () => reject(new Error('Failed to read Excel file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const summary = await apiFetch<{
+        totalRows: number;
+        importedCount: number;
+        skippedCount: number;
+        failedCount: number;
+        issues: Array<{ row: number; name: string; mobile: string; status: 'skipped' | 'failed'; reason: string }>;
+      }>('/api/admin/import/members', {
+        method: 'POST',
+        body: JSON.stringify({ fileBase64: base64 }),
+      });
+
+      setImportResult(summary);
+      if (summary.importedCount > 0) {
+        await loadMembers();
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Bulk import failed.');
+    } finally {
+      setImporting(false);
+      e.target.value = '';
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -50,13 +103,27 @@ export const MembersPage: React.FC = () => {
             Manage gym members, view profiles, track dues, and initiate renewals.
           </p>
         </div>
-        <Link
-          to="/admin/members/new"
-          className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          Add New Member
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setImportError(null);
+              setImportResult(null);
+              setImportOpen(true);
+            }}
+            className="inline-flex items-center gap-2 rounded-md border border-white/15 bg-[#151515] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:border-[#EF1717] whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-[#EF1717]" />
+            Bulk Import (Excel)
+          </button>
+          <Link
+            to="/admin/members/new"
+            className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            Add New Member
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}
@@ -176,6 +243,114 @@ export const MembersPage: React.FC = () => {
           </table>
         )}
       </div>
+
+      {importOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-xl rounded-lg border border-white/15 bg-[#151515] p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="h-5 w-5 text-[#EF1717]" />
+                <h3 className="font-display text-lg font-bold uppercase text-white">
+                  Bulk Import Members from Excel
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="text-[#A0A0A0] hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-[#A0A0A0]">
+              <div className="rounded-md border border-white/10 bg-[#0F0F0F] p-4 space-y-2.5">
+                <div className="font-semibold text-white">Step 1: Download the Excel Format (.xlsx)</div>
+                <p>
+                  The template includes exact column headers, a sample row, and a second sheet listing
+                  your active Membership Plans. Required columns: <span className="text-white">full_name</span>,{' '}
+                  <span className="text-white">mobile</span>, and <span className="text-white">plan_name</span>.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void apiDownload('/api/admin/import/template', 'titanx_bulk_import_template.xlsx')
+                  }
+                  className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-[#151515] px-3.5 py-2 text-xs font-semibold text-white hover:border-[#EF1717]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#EF1717]" />
+                  Download Excel Format (.xlsx)
+                </button>
+              </div>
+
+              <div className="rounded-md border border-white/10 bg-[#0F0F0F] p-4 space-y-2.5">
+                <div className="font-semibold text-white">Step 2: Upload Filled Excel File</div>
+                <p>
+                  Duplicate active mobile numbers are automatically skipped. Expiry date and fee are
+                  auto-filled from your plan if left blank.
+                </p>
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313]">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{importing ? 'Importing Members...' : 'Choose & Upload .xlsx File'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    onChange={(e) => void handleBulkFileUpload(e)}
+                    disabled={importing}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {importError && (
+              <div className="rounded-md border border-[#EF1717]/40 bg-[#EF1717]/10 px-4 py-3 text-xs text-[#ff8a8a]">
+                {importError}
+              </div>
+            )}
+
+            {importResult && (
+              <div className="rounded-md border border-white/10 bg-[#0F0F0F] p-4 space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded bg-emerald-500/10 p-2">
+                    <div className="font-display text-xl font-bold text-emerald-400">
+                      {importResult.importedCount}
+                    </div>
+                    <div className="text-[11px] text-[#A0A0A0]">Imported</div>
+                  </div>
+                  <div className="rounded bg-amber-500/10 p-2">
+                    <div className="font-display text-xl font-bold text-amber-300">
+                      {importResult.skippedCount}
+                    </div>
+                    <div className="text-[11px] text-[#A0A0A0]">Skipped (Dup)</div>
+                  </div>
+                  <div className="rounded bg-[#EF1717]/10 p-2">
+                    <div className="font-display text-xl font-bold text-[#ff8a8a]">
+                      {importResult.failedCount}
+                    </div>
+                    <div className="text-[11px] text-[#A0A0A0]">Failed</div>
+                  </div>
+                </div>
+
+                {importResult.issues.length > 0 && (
+                  <div className="max-h-44 overflow-y-auto border-t border-white/10 pt-2 space-y-1.5 text-xs">
+                    {importResult.issues.map((issue, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2 text-[11px]">
+                        <span className="text-white">
+                          Row {issue.row} ({issue.name} · {issue.mobile})
+                        </span>
+                        <span className={issue.status === 'skipped' ? 'text-amber-300' : 'text-[#ff8a8a]'}>
+                          {issue.reason}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">

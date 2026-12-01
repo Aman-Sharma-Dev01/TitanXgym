@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  BarChart3,
   Bell,
   CalendarClock,
   CalendarX2,
@@ -13,6 +14,7 @@ import {
   Menu,
   Search,
   Settings,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -25,6 +27,7 @@ import type { NotificationRecord } from '../types/gym';
 
 const NAV_ITEMS = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/admin/analytics', label: 'Analytics & Reports', icon: BarChart3, end: true },
   { to: '/admin/members', label: 'Members', icon: Users, end: true },
   { to: '/admin/members/new', label: 'Add New Member', icon: UserPlus, end: true },
   { to: '/admin/plans', label: 'Membership Plans', icon: Layers, end: true },
@@ -34,6 +37,7 @@ const NAV_ITEMS = [
   { to: '/admin/payments', label: 'Payments', icon: CreditCard, end: true },
   { to: '/admin/notifications', label: 'Reminders & Notifications', icon: Bell, end: true },
   { to: '/admin/exports', label: 'Reports & Exports', icon: FileSpreadsheet, end: true },
+  { to: '/admin/recycle-bin', label: 'Recycle Bin', icon: Trash2, end: true },
   { to: '/admin/settings', label: 'Settings', icon: Settings, end: true },
 ];
 

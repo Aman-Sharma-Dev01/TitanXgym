@@ -8,7 +8,6 @@ import {
   isMongoConnected,
 } from '../db/mongo.ts';
 import {
-  AttendanceModel,
   BroadcastModel,
   ContactInquiryModel,
   DeviceIntegrationModel,
@@ -24,10 +23,18 @@ import {
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../services/authService.ts';
 import {
   buildExportDataset,
+  generateAnalyticsWorkbookBuffer,
   generateCsvString,
+  generateCustomExcelBuffer,
   generateXlsxBuffer,
+  type AnalyticsSheetKey,
   type ExportType,
 } from '../services/exportService.ts';
+import { getAnalyticsReport } from '../services/analyticsService.ts';
+import {
+  generateBulkImportTemplateBuffer,
+  parseAndImportMembersExcel,
+} from '../services/importService.ts';
 import {
   buildWhatsAppChatLink,
   createInAppAlert,
@@ -126,10 +133,6 @@ adminRouter.get('/dashboard', async (_req, res) => {
     const pName = String(sub.plan_name || 'Custom');
     planCounts[pName] = (planCounts[pName] || 0) + 1;
   }
-
-  const attendanceDistinct = await AttendanceModel.distinct('member_db_id', {
-    attendance_date: todayIST,
-  });
 
   const revAgg = await PaymentModel.aggregate([
     { $group: { _id: null, total: { $sum: '$amount' } } },
@@ -247,7 +250,6 @@ adminRouter.get('/dashboard', async (_req, res) => {
       expiredMembers,
       expiringSoon,
       todaysRegistrations,
-      todaysAttendance: attendanceDistinct.length,
       totalRevenue,
       pendingPayments,
       unreadNotifications,
@@ -457,20 +459,6 @@ adminRouter.get('/members/:id', async (req, res) => {
     };
   });
 
-  const attendanceRaw = (await AttendanceModel.find({ member_db_id: id })
-    .sort({ attendance_date: -1, _id: -1 })
-    .limit(60)
-    .lean()) as Array<Record<string, unknown>>;
-
-  const attendance = attendanceRaw.map((a) => ({
-    id: String(a._id),
-    member_db_id: String(a.member_db_id),
-    attendance_date: a.attendance_date,
-    check_in_time: a.check_in_time,
-    check_out_time: a.check_out_time,
-    source: a.source,
-  }));
-
   const notificationsRaw = (await NotificationModel.find({ member_db_id: id })
     .sort({ created_at: -1 })
     .limit(30)
@@ -506,7 +494,6 @@ adminRouter.get('/members/:id', async (req, res) => {
     },
     subscriptions,
     payments,
-    attendance,
     notifications,
   });
 });
@@ -1483,142 +1470,7 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
   });
 });
 
-// 6. ATTENDANCE MANAGEMENT (Manual V1, Biometric-ready architecture)
-adminRouter.get('/attendance', async (req, res) => {
-  const date = String(req.query.date || getTodayIST());
-  const search = String(req.query.search || '').trim().toLowerCase();
-  const todayIST = getTodayIST();
-
-  const records = (await AttendanceModel.find({ attendance_date: date })
-    .populate('member_db_id')
-    .sort({ _id: -1 })
-    .lean()) as Array<Record<string, unknown>>;
-
-  const memberIds = records
-    .map((r) => (r.member_db_id as Record<string, unknown> | null)?._id)
-    .filter(Boolean);
-
-  const subs = (await SubscriptionModel.find({
-    member_db_id: { $in: memberIds },
-    is_current: true,
-  }).lean()) as Array<Record<string, unknown>>;
-  const subMap = new Map(subs.map((s) => [String(s.member_db_id), s]));
-
-  const enriched = records
-    .filter((r) => r.member_db_id)
-    .map((r) => {
-      const mem = r.member_db_id as Record<string, unknown>;
-      const sub = subMap.get(String(mem._id));
-      return {
-        id: String(r._id),
-        member_db_id: String(mem._id),
-        member_id: String(mem.member_id),
-        full_name: String(mem.full_name),
-        mobile: String(mem.mobile),
-        attendance_date: String(r.attendance_date),
-        check_in_time: String(r.check_in_time),
-        check_out_time: r.check_out_time ? String(r.check_out_time) : null,
-        source: String(r.source),
-        plan_name: sub?.plan_name ? String(sub.plan_name) : null,
-        subscription_status: sub?.expiry_date
-          ? computeSubscriptionState(
-              {
-                expiry_date: String(sub.expiry_date),
-                pending_amount: Number(sub.pending_amount || 0),
-                status_override: sub.status_override ? String(sub.status_override) : null,
-              },
-              todayIST,
-            ).status
-          : 'No Plan',
-      };
-    })
-    .filter((r) => {
-      if (!search) return true;
-      return `${r.member_id} ${r.full_name} ${r.mobile}`.toLowerCase().includes(search);
-    });
-
-  const devices = (await DeviceIntegrationModel.find().lean()).map((d: Record<string, unknown>) => ({
-    id: String(d._id),
-    name: d.name,
-    vendor: d.vendor,
-    protocol: d.protocol,
-    is_enabled: d.is_enabled ? 1 : 0,
-    notes: d.notes,
-  }));
-
-  res.json({ date, records: enriched, devices });
-});
-
-adminRouter.post('/attendance/check-in', async (req, res) => {
-  const { member_db_id, notes } = req.body as { member_db_id?: string; notes?: string };
-  if (!member_db_id || !isValidObjectId(String(member_db_id))) {
-    res.status(404).json({ error: 'Member not found' });
-    return;
-  }
-
-  const member = (await MemberModel.findOne({ _id: String(member_db_id), deleted_at: null }).lean()) as {
-    _id: unknown;
-    member_id: string;
-    full_name: string;
-  } | null;
-
-  if (!member) {
-    res.status(404).json({ error: 'Member not found' });
-    return;
-  }
-
-  const now = getNowIST();
-  const existingToday = (await AttendanceModel.findOne({
-    member_db_id: member._id,
-    attendance_date: now.date,
-  }).lean()) as { check_in_time: string } | null;
-
-  if (existingToday) {
-    res.status(409).json({
-      error: `${member.full_name} (${member.member_id}) is already checked in today at ${existingToday.check_in_time}.`,
-    });
-    return;
-  }
-
-  const created = await AttendanceModel.create({
-    member_db_id: member._id,
-    attendance_date: now.date,
-    check_in_time: now.time,
-    source: 'manual',
-    notes: notes?.trim() || null,
-  });
-
-  res.status(201).json({
-    id: String(created._id),
-    attendance_date: now.date,
-    check_in_time: now.time,
-  });
-});
-
-adminRouter.post('/attendance/check-out', async (req, res) => {
-  const { attendance_id } = req.body as { attendance_id?: string };
-  if (!attendance_id || !isValidObjectId(String(attendance_id))) {
-    res.status(404).json({ error: 'Attendance record not found' });
-    return;
-  }
-
-  const row = await AttendanceModel.findById(String(attendance_id));
-  if (!row) {
-    res.status(404).json({ error: 'Attendance record not found' });
-    return;
-  }
-  if (row.check_out_time) {
-    res.status(409).json({ error: 'Member has already checked out.' });
-    return;
-  }
-
-  const now = getNowIST();
-  row.check_out_time = now.time;
-  await row.save();
-  res.json({ ok: true, check_out_time: now.time });
-});
-
-// 7. NOTIFICATIONS, REMINDERS & INTEGRATIONS
+// 6. NOTIFICATIONS, REMINDERS & INTEGRATIONS
 adminRouter.get('/notifications', async (req, res) => {
   const channel = String(req.query.channel || 'all');
   const status = String(req.query.status || 'all');
@@ -2152,7 +2004,90 @@ adminRouter.post('/integrations/email/test', async (req, res) => {
   res.status(result.ok ? 200 : 400).json(result);
 });
 
-// 8. REPORTS & EXPORTS
+// 8. DETAILED ANALYTICS & REPORTS / EXPORTS
+adminRouter.get('/analytics', async (req, res) => {
+  const report = await getAnalyticsReport({
+    preset: req.query.preset ? String(req.query.preset) : undefined,
+    fromDate: req.query.fromDate ? String(req.query.fromDate) : undefined,
+    toDate: req.query.toDate ? String(req.query.toDate) : undefined,
+  });
+  res.json(report);
+});
+
+adminRouter.get('/analytics/export', async (req, res) => {
+  const report = await getAnalyticsReport({
+    preset: req.query.preset ? String(req.query.preset) : undefined,
+    fromDate: req.query.fromDate ? String(req.query.fromDate) : undefined,
+    toDate: req.query.toDate ? String(req.query.toDate) : undefined,
+  });
+  const sheetsParam = req.query.sheets ? String(req.query.sheets) : '';
+  const validSheets: AnalyticsSheetKey[] = [
+    'summary',
+    'daily',
+    'plans',
+    'payments',
+    'new_members',
+    'pending_dues',
+  ];
+  const selectedSheets = sheetsParam
+    ? sheetsParam
+        .split(',')
+        .map((s) => s.trim() as AnalyticsSheetKey)
+        .filter((s) => validSheets.includes(s))
+    : undefined;
+
+  const buffer = await generateAnalyticsWorkbookBuffer(report, selectedSheets);
+  const filename = `titanx_analytics_${report.range.fromDate}_to_${report.range.toDate}.xlsx`;
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(buffer);
+});
+
+adminRouter.post('/exports/custom', async (req, res) => {
+  const { datasetType, fromDate, toDate, search, columns, sheetTitle } = req.body as {
+    datasetType?: ExportType;
+    fromDate?: string;
+    toDate?: string;
+    search?: string;
+    columns?: string[];
+    sheetTitle?: string;
+  };
+
+  const validTypes: ExportType[] = [
+    'all_members',
+    'active_members',
+    'expired_members',
+    'expiring_soon',
+    'subscription_history',
+    'payments',
+    'pending_dues',
+    'daily_revenue',
+    'monthly_revenue',
+  ];
+  const safeType = validTypes.includes(datasetType as ExportType)
+    ? (datasetType as ExportType)
+    : 'payments';
+
+  const { buffer, filename } = await generateCustomExcelBuffer({
+    datasetType: safeType,
+    fromDate: fromDate?.trim() || undefined,
+    toDate: toDate?.trim() || undefined,
+    search: search?.trim() || undefined,
+    columns: Array.isArray(columns) ? columns : undefined,
+    sheetTitle,
+  });
+
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(buffer);
+});
+
 adminRouter.get('/exports/preview', async (req, res) => {
   const type = String(req.query.type || 'all_members') as ExportType;
   const dataset = await buildExportDataset(type, {
@@ -2252,4 +2187,180 @@ adminRouter.put('/inquiries/:id', async (req, res) => {
   const status = req.body?.status === 'resolved' ? 'resolved' : 'new';
   await ContactInquiryModel.updateOne({ _id: id }, { $set: { status } });
   res.json({ ok: true });
+});
+
+// 10. RECYCLE BIN (30-Day Soft Delete Recovery)
+const RECYCLE_RETENTION_DAYS = 30;
+
+export async function purgeExpiredRecycleBin(): Promise<void> {
+  const cutoff = new Date(Date.now() - RECYCLE_RETENTION_DAYS * 86400000);
+  const expiredMembers = (await MemberModel.find({
+    deleted_at: { $type: 'date', $lt: cutoff },
+  })
+    .select('_id')
+    .lean()) as Array<{ _id: unknown }>;
+
+  if (expiredMembers.length > 0) {
+    const ids = expiredMembers.map((m) => m._id);
+    await Promise.all([
+      SubscriptionModel.deleteMany({ member_db_id: { $in: ids } }),
+      PaymentModel.deleteMany({ member_db_id: { $in: ids } }),
+      NotificationModel.deleteMany({ member_db_id: { $in: ids } }),
+      MemberModel.deleteMany({ _id: { $in: ids } }),
+    ]);
+  }
+
+  await MembershipPlanModel.deleteMany({
+    deleted_at: { $type: 'date', $lt: cutoff },
+  });
+}
+
+adminRouter.get('/recycle-bin', async (_req, res) => {
+  await purgeExpiredRecycleBin();
+  const nowMs = Date.now();
+  const calcDaysLeft = (deletedAt: Date | string) => {
+    const elapsedDays = Math.floor((nowMs - new Date(deletedAt).getTime()) / 86400000);
+    return Math.max(0, RECYCLE_RETENTION_DAYS - elapsedDays);
+  };
+
+  const [deletedMembers, deletedPlans] = await Promise.all([
+    MemberModel.find({ deleted_at: { $type: 'date' } }).sort({ deleted_at: -1 }).lean(),
+    MembershipPlanModel.find({ deleted_at: { $type: 'date' } }).sort({ deleted_at: -1 }).lean(),
+  ]);
+
+  res.json({
+    retentionDays: RECYCLE_RETENTION_DAYS,
+    members: (deletedMembers as Array<Record<string, unknown>>).map((m) => ({
+      id: String(m._id),
+      member_id: String(m.member_id),
+      full_name: String(m.full_name),
+      mobile: String(m.mobile),
+      email: m.email ? String(m.email) : null,
+      registration_date: String(m.registration_date),
+      deleted_at: m.deleted_at,
+      days_remaining: calcDaysLeft(m.deleted_at as Date),
+    })),
+    plans: (deletedPlans as Array<Record<string, unknown>>).map((p) => ({
+      id: String(p._id),
+      name: String(p.name),
+      duration: Number(p.duration),
+      duration_unit: String(p.duration_unit),
+      price: Number(p.price),
+      deleted_at: p.deleted_at,
+      days_remaining: calcDaysLeft(p.deleted_at as Date),
+    })),
+  });
+});
+
+adminRouter.post('/recycle-bin/restore', async (req, res) => {
+  const { type, id } = req.body as { type?: 'member' | 'plan'; id?: string };
+  if (!id || !isValidObjectId(id) || (type !== 'member' && type !== 'plan')) {
+    res.status(400).json({ error: 'Invalid restore request.' });
+    return;
+  }
+
+  if (type === 'member') {
+    const target = (await MemberModel.findOne({ _id: id, deleted_at: { $ne: null } }).lean()) as {
+      _id: unknown;
+      mobile: string;
+      full_name: string;
+    } | null;
+    if (!target) {
+      res.status(404).json({ error: 'Deleted member not found.' });
+      return;
+    }
+    const conflict = await MemberModel.findOne({
+      mobile: target.mobile,
+      deleted_at: null,
+      _id: { $ne: id },
+    }).lean();
+    if (conflict) {
+      res.status(409).json({
+        error: `Cannot restore ${target.full_name}: an active member already uses mobile ${target.mobile}.`,
+      });
+      return;
+    }
+    await MemberModel.updateOne({ _id: id }, { $set: { deleted_at: null } });
+    res.json({ ok: true });
+    return;
+  }
+
+  const plan = await MembershipPlanModel.findOneAndUpdate(
+    { _id: id, deleted_at: { $ne: null } },
+    { $set: { deleted_at: null } },
+    { returnDocument: 'after' },
+  );
+  if (!plan) {
+    res.status(404).json({ error: 'Deleted plan not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/recycle-bin/:type/:id', async (req, res) => {
+  const { type, id } = req.params;
+  if (!isValidObjectId(id) || (type !== 'member' && type !== 'plan')) {
+    res.status(400).json({ error: 'Invalid delete request.' });
+    return;
+  }
+  if (type === 'member') {
+    await Promise.all([
+      SubscriptionModel.deleteMany({ member_db_id: id }),
+      PaymentModel.deleteMany({ member_db_id: id }),
+      NotificationModel.deleteMany({ member_db_id: id }),
+      MemberModel.deleteOne({ _id: id, deleted_at: { $ne: null } }),
+    ]);
+  } else {
+    await MembershipPlanModel.deleteOne({ _id: id, deleted_at: { $ne: null } });
+  }
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/recycle-bin', async (_req, res) => {
+  const deletedMembers = (await MemberModel.find({ deleted_at: { $ne: null } })
+    .select('_id')
+    .lean()) as Array<{ _id: unknown }>;
+  if (deletedMembers.length > 0) {
+    const ids = deletedMembers.map((m) => m._id);
+    await Promise.all([
+      SubscriptionModel.deleteMany({ member_db_id: { $in: ids } }),
+      PaymentModel.deleteMany({ member_db_id: { $in: ids } }),
+      NotificationModel.deleteMany({ member_db_id: { $in: ids } }),
+      MemberModel.deleteMany({ _id: { $in: ids } }),
+    ]);
+  }
+  await MembershipPlanModel.deleteMany({ deleted_at: { $ne: null } });
+  res.json({ ok: true });
+});
+
+// 11. BULK EXCEL IMPORT
+adminRouter.get('/import/template', async (_req, res) => {
+  const buffer = await generateBulkImportTemplateBuffer();
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader(
+    'Content-Disposition',
+    'attachment; filename="titanx_bulk_import_template.xlsx"',
+  );
+  res.send(buffer);
+});
+
+adminRouter.post('/import/members', async (req: AuthenticatedRequest, res) => {
+  const { fileBase64 } = req.body as { fileBase64?: string };
+  if (!fileBase64 || typeof fileBase64 !== 'string') {
+    res.status(400).json({ error: 'Excel file data (fileBase64) is required.' });
+    return;
+  }
+
+  try {
+    const buffer = Buffer.from(fileBase64, 'base64');
+    const summary = await parseAndImportMembersExcel(buffer, req.admin?.email || 'admin');
+    res.status(201).json(summary);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to parse Excel file.',
+    });
+  }
 });

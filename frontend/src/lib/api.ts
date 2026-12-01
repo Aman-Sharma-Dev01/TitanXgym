@@ -41,6 +41,46 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
   return data as T;
 }
 
+export async function apiDownload(
+  url: string,
+  fallbackFilename: string,
+  options: RequestInit = {},
+): Promise<void> {
+  const headers = new Headers(options.headers || {});
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+
+  const res = await fetch(resolveApiUrl(url), {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Download failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = /filename="?([^";\n]+)"?/i.exec(disposition);
+  const filename = match?.[1] || fallbackFilename;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 export function formatINR(amount: number | null | undefined): string {
   const num = Number(amount || 0);
   return new Intl.NumberFormat('en-IN', {

@@ -203,6 +203,95 @@ export interface BroadcastAudienceCounts {
   pending_dues: { total: number; email: number; whatsapp: number };
 }
 
+export interface AnalyticsReport {
+  range: {
+    preset: string;
+    fromDate: string;
+    toDate: string;
+    label: string;
+  };
+  kpis: {
+    totalRevenue: number;
+    paymentCount: number;
+    avgPaymentValue: number;
+    newMemberRevenue: number;
+    renewalRevenue: number;
+    newMembersCount: number;
+    renewalsCount: number;
+    totalPendingDues: number;
+    periodPendingDues: number;
+    totalMembers: number;
+    activeMembers: number;
+    expiringSoon: number;
+    expiredMembers: number;
+    pendingPaymentMembers: number;
+    suspendedMembers: number;
+  };
+  dailySeries: Array<{
+    date: string;
+    revenue: number;
+    transactions: number;
+    newMembers: number;
+    renewals: number;
+  }>;
+  paymentMethods: Array<{
+    method: string;
+    count: number;
+    revenue: number;
+    sharePct: number;
+  }>;
+  planPerformance: Array<{
+    planName: string;
+    subscriptionsCount: number;
+    totalFee: number;
+    collected: number;
+    pending: number;
+  }>;
+  statusDistribution: Array<{
+    status: string;
+    count: number;
+  }>;
+  payments: Array<{
+    id: string;
+    receipt_number: string;
+    payment_date: string;
+    member_id: string;
+    full_name: string;
+    mobile: string;
+    plan_name: string;
+    payment_method: string;
+    amount: number;
+    reference_id: string;
+    notes: string;
+  }>;
+  newMembers: Array<{
+    id: string;
+    member_id: string;
+    full_name: string;
+    mobile: string;
+    email: string;
+    registration_date: string;
+    plan_name: string;
+    status: string;
+    total_fee: number;
+    amount_paid: number;
+    pending_amount: number;
+  }>;
+  pendingDues: Array<{
+    id: string;
+    member_id: string;
+    full_name: string;
+    mobile: string;
+    plan_name: string;
+    start_date: string;
+    expiry_date: string;
+    status: string;
+    total_fee: number;
+    amount_paid: number;
+    pending_amount: number;
+  }>;
+}
+
 export interface AdminUser {
   id: string;
   name: string;

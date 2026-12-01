@@ -6,6 +6,7 @@ import { OfflineIndicator } from './components/PWAControls';
 import { LandingPage } from './pages/LandingPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { DashboardOverview } from './pages/admin/DashboardOverview';
+import { AnalyticsPage } from './pages/admin/AnalyticsPage';
 import { MembersPage } from './pages/admin/MembersPage';
 import { MemberFormPage } from './pages/admin/MemberFormPage';
 import { MemberProfilePage } from './pages/admin/MemberProfilePage';
@@ -14,6 +15,7 @@ import { SubscriptionsPage } from './pages/admin/SubscriptionsPage';
 import { PaymentsPage } from './pages/admin/PaymentsPage';
 import { NotificationsPage } from './pages/admin/NotificationsPage';
 import { ExportsPage } from './pages/admin/ExportsPage';
+import { RecycleBinPage } from './pages/admin/RecycleBinPage';
 import { SettingsPage } from './pages/admin/SettingsPage';
 
 const ProtectedAdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -49,6 +51,7 @@ export default function App() {
             }
           >
             <Route index element={<DashboardOverview />} />
+            <Route path="analytics" element={<AnalyticsPage />} />
             <Route path="members" element={<MembersPage />} />
             <Route path="members/new" element={<MemberFormPage />} />
             <Route path="members/:id" element={<MemberProfilePage />} />
@@ -70,6 +73,7 @@ export default function App() {
             <Route path="payments" element={<PaymentsPage />} />
             <Route path="notifications" element={<NotificationsPage />} />
             <Route path="exports" element={<ExportsPage />} />
+            <Route path="recycle-bin" element={<RecycleBinPage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>
 
