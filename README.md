@@ -20,9 +20,10 @@ Full-stack web application and PWA for **TITAN X – Faridabad's Home of Strengt
    ```bash
    npm install
    ```
-2. Copy `.env.example` to `.env` and configure any optional secrets:
+2. Copy the package environment examples to local `.env` files and configure secrets:
    ```bash
-   cp .env.example .env
+   cp backend/.env.example backend/.env
+   cp frontend/.env.example frontend/.env
    ```
 3. Run the development server (Express API + Vite on port 3000):
    ```bash
