@@ -1,8 +1,9 @@
+import { route } from '../services/http.ts';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { connectMongo, getMongoStatus, isMongoConnected } from '../db/mongo.ts';
-import { AdminModel } from '../models/index.ts';
+import { AdminModel, RequestModel } from '../models/index.ts';
 import {
   claimInitialAdmin,
   clearSessionCookie,
@@ -18,23 +19,28 @@ import { getEmailConfigStatus, sendEmailMessage } from '../services/messagingSer
 
 export const authRouter = Router();
 
-authRouter.get('/status', async (_req, res) => {
+authRouter.get('/status', route(async (_req, res) => {
   if (!isMongoConnected() && process.env.MONGODB_URI?.trim()) {
     await connectMongo();
   }
   const mongo = getMongoStatus();
   res.json({
+    setupCodeRequired: Boolean(process.env.ADMIN_SETUP_CODE) || process.env.NODE_ENV === 'production',
     needsSetup: mongo.connected ? await needsInitialSetup() : false,
     mongo,
   });
-});
+}));
 
-authRouter.post('/setup', async (req, res) => {
+authRouter.post('/setup', route(async (req, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({
       error: 'MongoDB is not connected. Please add MONGODB_URI in Secrets or .env.',
     });
     return;
+  }
+  if ((process.env.NODE_ENV === 'production' || process.env.ADMIN_SETUP_CODE) &&
+      (!process.env.ADMIN_SETUP_CODE || req.body.setupCode !== process.env.ADMIN_SETUP_CODE)) {
+    res.status(403).json({ error: 'Enter the owner setup code configured on the server.' }); return;
   }
   if (!(await needsInitialSetup())) {
     res.status(409).json({ error: 'Admin account is already set up. Please sign in.' });
@@ -57,15 +63,15 @@ authRouter.post('/setup', async (req, res) => {
 
   try {
     const admin = await claimInitialAdmin(String(name || 'TITAN X Owner'), String(email), String(password));
-    const token = signAuthToken(admin);
+    const token = await signAuthToken(admin);
     setSessionCookie(req, res, token);
     res.status(201).json({ user: admin, token });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Setup failed' });
   }
-});
+}));
 
-authRouter.post('/login', async (req, res) => {
+authRouter.post('/login', route(async (req, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({
       error: 'MongoDB is not connected. Please add MONGODB_URI in Secrets or .env.',
@@ -85,21 +91,22 @@ authRouter.post('/login', async (req, res) => {
     return;
   }
 
-  const token = signAuthToken(user);
+  const token = await signAuthToken(user);
   setSessionCookie(req, res, token);
   res.json({ user, token });
-});
+}));
 
-authRouter.post('/logout', (req, res) => {
+authRouter.post('/logout', requireAuth, route(async (req: AuthenticatedRequest, res) => {
+  await RequestModel.updateOne({ _id: 'logout:' + req.sessionId }, { expires: new Date(Date.now() + 7 * 86400000) }, { upsert: true });
   clearSessionCookie(req, res);
   res.json({ ok: true });
-});
+}));
 
 authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.admin });
 });
 
-authRouter.post('/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+authRouter.post('/change-password', requireAuth, route(async (req: AuthenticatedRequest, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({ error: 'MongoDB not connected.' });
     return;
@@ -126,11 +133,14 @@ authRouter.post('/change-password', requireAuth, async (req: AuthenticatedReques
   }
 
   row.password_hash = await bcrypt.hash(String(newPassword), 10);
+  row.session_version = (row.session_version || 0) + 1;
   await row.save();
-  res.json({ ok: true, message: 'Password updated successfully.' });
-});
+  const token = await signAuthToken(req.admin!);
+  setSessionCookie(req, res, token);
+  res.json({ ok: true, token, message: 'Password updated successfully.' });
+}));
 
-authRouter.post('/forgot-password', async (req, res) => {
+authRouter.post('/forgot-password', route(async (req, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({ error: 'MongoDB not connected.' });
     return;
@@ -173,9 +183,9 @@ authRouter.post('/forgot-password', async (req, res) => {
     ok: true,
     message: 'If an admin account matches that email, a 6-digit reset code has been dispatched.',
   });
-});
+}));
 
-authRouter.post('/reset-password', async (req, res) => {
+authRouter.post('/reset-password', route(async (req, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({ error: 'MongoDB not connected.' });
     return;
@@ -209,16 +219,15 @@ authRouter.post('/reset-password', async (req, res) => {
     return;
   }
 
-  row.password_hash = await bcrypt.hash(String(newPassword), 10);
-  row.reset_token_hash = null;
-  row.reset_expires_at = null;
-  await row.save();
+  const reset = await AdminModel.updateOne({ _id: row._id, reset_token_hash: incomingHash, reset_expires_at: { $gt: new Date() } },
+    { $set: { password_hash: await bcrypt.hash(String(newPassword), 10), reset_token_hash: null, reset_expires_at: null }, $inc: { session_version: 1 } });
+  if (!reset.modifiedCount) { res.status(400).json({ error: 'Invalid or expired reset code.' }); return; }
 
   res.json({ ok: true, message: 'Password reset successful. You can now log in.' });
-});
+}));
 
 // Role-based architecture for future receptionist access (owner-only)
-authRouter.get('/staff', requireAuth, requireRole('owner'), async (_req, res) => {
+authRouter.get('/staff', requireAuth, requireRole('owner'), route(async (_req, res) => {
   const rows = (await AdminModel.find().select('name email role created_at').sort({ _id: 1 }).lean()) as Array<
     Record<string, unknown>
   >;
@@ -231,9 +240,9 @@ authRouter.get('/staff', requireAuth, requireRole('owner'), async (_req, res) =>
       created_at: r.created_at,
     })),
   });
-});
+}));
 
-authRouter.post('/staff', requireAuth, requireRole('owner'), async (req, res) => {
+authRouter.post('/staff', requireAuth, requireRole('owner'), route(async (req, res) => {
   const { name, email, password, role } = req.body as {
     name?: string;
     email?: string;
@@ -244,7 +253,10 @@ authRouter.post('/staff', requireAuth, requireRole('owner'), async (req, res) =>
     res.status(400).json({ error: 'Name, valid email, and password (min 8 chars) are required.' });
     return;
   }
-  const safeRole = role === 'receptionist' ? 'receptionist' : 'owner';
+  if (!['owner','receptionist'].includes(String(role)) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'Choose a valid role and email.' }); return;
+  }
+  const safeRole = role;
   const normalized = String(email).trim().toLowerCase();
   const exists = await AdminModel.findOne({ email: normalized }).lean();
   if (exists) {
@@ -264,4 +276,4 @@ authRouter.post('/staff', requireAuth, requireRole('owner'), async (req, res) =>
     email: created.email,
     role: safeRole,
   });
-});
+}));

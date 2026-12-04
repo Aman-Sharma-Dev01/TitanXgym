@@ -1,3 +1,4 @@
+import { AsyncButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { apiFetch, formatDateIN, formatINR } from '../../lib/api';
@@ -110,14 +111,14 @@ export const RecycleBinPage: React.FC = () => {
           </p>
         </div>
         {totalItems > 0 && (
-          <button
+          <AsyncButton
             type="button"
-            onClick={() => void handleEmptyBin()}
+            action={() => handleEmptyBin()}
             className="inline-flex items-center gap-2 rounded-md border border-[#EF1717]/50 bg-[#EF1717]/10 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#ff8a8a] hover:bg-[#EF1717] hover:text-white whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Empty Recycle Bin
-          </button>
+          </AsyncButton>
         )}
       </div>
 
@@ -189,22 +190,22 @@ export const RecycleBinPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-2">
-                            <button
+                            <AsyncButton
                               type="button"
-                              onClick={() => void handleRestore('member', m.id, m.full_name)}
+                              action={() => handleRestore('member', m.id, m.full_name)}
                               className="inline-flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
                               Restore
-                            </button>
-                            <button
+                            </AsyncButton>
+                            <AsyncButton
                               type="button"
-                              onClick={() => void handlePermanentDelete('member', m.id, m.full_name)}
+                              action={() => handlePermanentDelete('member', m.id, m.full_name)}
                               className="inline-flex items-center gap-1.5 rounded border border-white/10 bg-[#080808] px-3 py-1.5 text-xs text-[#A0A0A0] hover:border-[#EF1717] hover:text-[#ff8a8a]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               Delete Forever
-                            </button>
+                            </AsyncButton>
                           </div>
                         </td>
                       </tr>
@@ -253,22 +254,22 @@ export const RecycleBinPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-2">
-                            <button
+                            <AsyncButton
                               type="button"
-                              onClick={() => void handleRestore('plan', p.id, p.name)}
+                              action={() => handleRestore('plan', p.id, p.name)}
                               className="inline-flex items-center gap-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
                               Restore
-                            </button>
-                            <button
+                            </AsyncButton>
+                            <AsyncButton
                               type="button"
-                              onClick={() => void handlePermanentDelete('plan', p.id, p.name)}
+                              action={() => handlePermanentDelete('plan', p.id, p.name)}
                               className="inline-flex items-center gap-1.5 rounded border border-white/10 bg-[#080808] px-3 py-1.5 text-xs text-[#A0A0A0] hover:border-[#EF1717] hover:text-[#ff8a8a]"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               Delete Forever
-                            </button>
+                            </AsyncButton>
                           </div>
                         </td>
                       </tr>

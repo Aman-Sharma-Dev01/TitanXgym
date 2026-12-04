@@ -1,3 +1,6 @@
+import { route, mutation } from '../services/http.ts';
+import { randomBytes } from 'node:crypto';
+import { getAudienceMembers } from '../services/audience.ts';
 import mongoose from 'mongoose';
 import { Router } from 'express';
 import {
@@ -36,7 +39,6 @@ import {
   parseAndImportMembersExcel,
 } from '../services/importService.ts';
 import {
-  buildWhatsAppChatLink,
   createInAppAlert,
   getEmailConfigStatus,
   getWhatsAppConfigStatus,
@@ -46,11 +48,11 @@ import {
 } from '../services/messagingService.ts';
 import { runDailyExpiryAndReminderJob } from '../services/schedulerService.ts';
 import { generatePaymentReceiptPdf } from '../services/receiptService.ts';
-import { addDuration, computeSubscriptionState, getNowIST, getTodayIST } from '../utils/time.ts';
+import { addDuration, computeSubscriptionState, getTodayIST } from '../utils/time.ts';
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth);
-adminRouter.use(async (_req, res, next) => {
+adminRouter.use(route(async (_req, res, next) => {
   if (!isMongoConnected() && process.env.MONGODB_URI?.trim()) {
     await connectMongo();
   }
@@ -61,7 +63,11 @@ adminRouter.use(async (_req, res, next) => {
     return;
   }
   next();
-});
+}));
+
+function validDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
 
 function isValidObjectId(id: string): boolean {
   return mongoose.Types.ObjectId.isValid(id);
@@ -91,12 +97,12 @@ function formatMonthLabel(monthKey: string): string {
 }
 
 // 1. DASHBOARD ANALYTICS & GLOBAL SEARCH
-adminRouter.get('/dashboard', async (_req, res) => {
+adminRouter.get('/dashboard', route(async (_req, res) => {
   const todayIST = getTodayIST();
-  const members = (await MemberModel.find({ deleted_at: null }).sort({ _id: -1 }).lean()) as Array<
+  const members = (await MemberModel.find({ deleted_at: null }).select('member_id full_name mobile registration_date').sort({ _id: -1 }).lean()) as Array<
     Record<string, unknown>
   >;
-  const currentSubs = (await SubscriptionModel.find({ is_current: true }).lean()) as Array<
+  const currentSubs = (await SubscriptionModel.find({ is_current: true }).select('member_db_id expiry_date pending_amount status_override plan_name').lean()) as Array<
     Record<string, unknown>
   >;
   const subMap = new Map(currentSubs.map((s) => [String(s.member_db_id), s]));
@@ -140,7 +146,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
   const totalRevenue = Number(revAgg[0]?.total || 0);
 
   const activeMemberIds = new Set(members.map((m) => String(m._id)));
-  const pendingSubs = (await SubscriptionModel.find({ pending_amount: { $gt: 0 } }).lean()) as Array<
+  const pendingSubs = (await SubscriptionModel.find({ pending_amount: { $gt: 0 } }).select('pending_amount member_db_id').lean()) as Array<
     Record<string, unknown>
   >;
   let pendingPayments = 0;
@@ -157,6 +163,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
 
   const monthKeys = getLast6MonthKeys(todayIST);
   const revByMonthAgg = await PaymentModel.aggregate([
+    { $match: { payment_date: { $gte: monthKeys[0] + '-01' } } },
     {
       $group: {
         _id: { $substr: ['$payment_date', 0, 7] },
@@ -167,7 +174,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
   const revMap = new Map(revByMonthAgg.map((r) => [String(r._id), Number(r.total || 0)]));
 
   const regByMonthAgg = await MemberModel.aggregate([
-    { $match: { deleted_at: null } },
+    { $match: { deleted_at: null, registration_date: { $gte: monthKeys[0] + '-01' } } },
     {
       $group: {
         _id: { $substr: ['$registration_date', 0, 7] },
@@ -198,8 +205,8 @@ adminRouter.get('/dashboard', async (_req, res) => {
   ];
 
   const recentPaymentsRaw = (await PaymentModel.find()
-    .populate('member_db_id')
-    .populate('subscription_id')
+    .populate('member_db_id', 'member_id full_name')
+    .populate('subscription_id', 'plan_name')
     .sort({ payment_date: -1, _id: -1 })
     .limit(6)
     .lean()) as Array<Record<string, unknown>>;
@@ -263,9 +270,9 @@ adminRouter.get('/dashboard', async (_req, res) => {
     recentPayments,
     recentRegistrations,
   });
-});
+}));
 
-adminRouter.get('/search', async (req, res) => {
+adminRouter.get('/search', route(async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) {
     res.json({ members: [], payments: [] });
@@ -319,10 +326,10 @@ adminRouter.get('/search', async (req, res) => {
     });
 
   res.json({ members, payments });
-});
+}));
 
 // 2. MEMBERS MANAGEMENT
-adminRouter.get('/members', async (req, res) => {
+adminRouter.get('/members', route(async (req, res) => {
   const search = String(req.query.search || '').trim().toLowerCase();
   const statusFilter = String(req.query.status || 'all');
   const todayIST = getTodayIST();
@@ -392,9 +399,9 @@ adminRouter.get('/members', async (req, res) => {
     });
 
   res.json({ members: enriched });
-});
+}));
 
-adminRouter.get('/members/:id', async (req, res) => {
+adminRouter.get('/members/:id', route(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Member not found' });
@@ -490,17 +497,21 @@ adminRouter.get('/members/:id', async (req, res) => {
       emergency_contact: member.emergency_contact,
       registration_date: member.registration_date,
       whatsapp_opt_in: Boolean(member.whatsapp_opt_in),
+      marketing_email_opt_in: Boolean(member.marketing_email_opt_in),
       notes: member.notes,
     },
     subscriptions,
     payments,
     notifications,
   });
-});
+}));
 
-adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
+adminRouter.post('/members', mutation(async (req: AuthenticatedRequest, res) => {
   const body = req.body as Record<string, unknown>;
   const fullName = String(body.full_name || '').trim();
+  if (body.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email).trim())) {
+    res.status(400).json({ error: 'Enter a valid member email address.' }); return;
+  }
   const rawMobile = String(body.mobile || '').replace(/\D/g, '');
   const cleanMobile = rawMobile.length > 10 ? rawMobile.slice(-10) : rawMobile;
 
@@ -555,13 +566,13 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     }
   }
 
-  if (!planName || !expiryDate) {
+  if (!planName || !validDate(startDate) || !validDate(expiryDate) || expiryDate < startDate) {
     res.status(400).json({ error: 'Please select a membership plan and valid expiry date.' });
     return;
   }
 
   const amountPaid = Math.max(0, Number(body.amount_paid ?? 0));
-  if (Number.isNaN(totalFee) || totalFee < 0 || Number.isNaN(amountPaid) || amountPaid > totalFee) {
+  if (!Number.isFinite(totalFee) || totalFee < 0 || !Number.isFinite(amountPaid) || amountPaid > totalFee) {
     res.status(400).json({ error: 'Amount paid cannot exceed total fee.' });
     return;
   }
@@ -572,7 +583,7 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     : 'Cash';
 
   const memberId = await generateNextMemberId();
-  const whatsappOptIn = body.whatsapp_opt_in !== false;
+  const whatsappOptIn = body.whatsapp_opt_in === true;
 
   const createdMember = await MemberModel.create({
     member_id: memberId,
@@ -586,6 +597,7 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     emergency_contact: body.emergency_contact ? String(body.emergency_contact).trim() : null,
     registration_date: registrationDate,
     whatsapp_opt_in: whatsappOptIn,
+    marketing_email_opt_in: body.marketing_email_opt_in === true,
     notes: body.notes ? String(body.notes).trim() : null,
   });
 
@@ -646,7 +658,7 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
   );
 
   const memberEmail = createdMember.email ? String(createdMember.email).trim() : null;
-  if (memberEmail && (await getEmailConfigStatus()).configured) {
+  if (memberEmail) {
     const welcomeBody = [
       `Hello ${fullName}!`,
       '',
@@ -667,7 +679,7 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
       .filter((line): line is string => line !== null)
       .join('\n');
 
-    void sendEmailMessage({
+    await sendEmailMessage({
       memberDbId: String(createdMember._id),
       subscriptionId: String(createdSub._id),
       toEmail: memberEmail,
@@ -682,27 +694,13 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     });
   }
 
-  if (whatsappOptIn && (await getWhatsAppConfigStatus()).configured) {
-    const waBody = `Hello ${fullName}!\n\nWelcome to TITAN X! Your membership (${memberId}) is active on ${planName} until ${expiryDate}.${
-      initialReceiptNo ? `\nReceipt #: ${initialReceiptNo} · Paid: INR ${amountPaid}` : ''
-    }\n\nTITAN X – Faridabad's Home of Strength`;
-    void sendWhatsAppMessage({
-      memberDbId: String(createdMember._id),
-      subscriptionId: String(createdSub._id),
-      mobile: cleanMobile,
-      optIn: true,
-      messageBody: waBody,
-      attachment: initialReceiptPdf
-        ? {
-            filename: `${initialReceiptNo}.pdf`,
-            content: initialReceiptPdf,
-            contentType: 'application/pdf',
-            caption: waBody,
-          }
-        : undefined,
-      type: 'welcome',
-      title: `Welcome WhatsApp (${memberId})`,
-      dedupeKey: `whatsapp:welcome:${String(createdSub._id)}`,
+  if (whatsappOptIn && initialReceiptNo) {
+    await sendWhatsAppMessage({
+      memberDbId: String(createdMember._id), subscriptionId: String(createdSub._id),
+      mobile: cleanMobile, optIn: true, type: 'payment_receipt',
+      title: 'Payment confirmation', messageBody: 'Receipt ' + initialReceiptNo,
+      templateParams: [fullName, String(amountPaid), initialReceiptNo],
+      dedupeKey: 'whatsapp:receipt:' + initialReceiptNo,
     });
   }
 
@@ -711,9 +709,9 @@ adminRouter.post('/members', async (req: AuthenticatedRequest, res) => {
     member_id: memberId,
     subscription_id: String(createdSub._id),
   });
-});
+}));
 
-adminRouter.put('/members/:id', async (req, res) => {
+adminRouter.put('/members/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Member not found' });
@@ -722,6 +720,9 @@ adminRouter.put('/members/:id', async (req, res) => {
 
   const body = req.body as Record<string, unknown>;
   const fullName = String(body.full_name || '').trim();
+  if (body.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email).trim())) {
+    res.status(400).json({ error: 'Enter a valid member email address.' }); return;
+  }
   const rawMobile = String(body.mobile || '').replace(/\D/g, '');
   const cleanMobile = rawMobile.length > 10 ? rawMobile.slice(-10) : rawMobile;
 
@@ -752,7 +753,8 @@ adminRouter.put('/members/:id', async (req, res) => {
         address: body.address ? String(body.address).trim() : null,
         photo_url: body.photo_url ? String(body.photo_url).trim() : null,
         emergency_contact: body.emergency_contact ? String(body.emergency_contact).trim() : null,
-        whatsapp_opt_in: body.whatsapp_opt_in !== false,
+        whatsapp_opt_in: body.whatsapp_opt_in === true,
+        ...(typeof body.marketing_email_opt_in === "boolean" ? { marketing_email_opt_in: body.marketing_email_opt_in } : {}),
         notes: body.notes ? String(body.notes).trim() : null,
       },
     },
@@ -763,9 +765,9 @@ adminRouter.put('/members/:id', async (req, res) => {
     return;
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/members/:id', async (req, res) => {
+adminRouter.delete('/members/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Member not found' });
@@ -780,10 +782,10 @@ adminRouter.delete('/members/:id', async (req, res) => {
     return;
   }
   res.json({ ok: true });
-});
+}));
 
 // 3. MEMBERSHIP PLANS CRUD
-adminRouter.get('/plans', async (_req, res) => {
+adminRouter.get('/plans', route(async (_req, res) => {
   const plans = (
     await MembershipPlanModel.find({ deleted_at: null }).sort({ duration: 1, _id: -1 }).lean()
   ).map((p: Record<string, unknown>) => ({
@@ -796,9 +798,9 @@ adminRouter.get('/plans', async (_req, res) => {
     is_active: Boolean(p.is_active),
   }));
   res.json({ plans });
-});
+}));
 
-adminRouter.post('/plans', async (req, res) => {
+adminRouter.post('/plans', mutation(async (req, res) => {
   const { name, duration, duration_unit, price, description, is_active } = req.body as {
     name?: string;
     duration?: number;
@@ -837,9 +839,9 @@ adminRouter.post('/plans', async (req, res) => {
   });
 
   res.status(201).json({ id: String(created._id) });
-});
+}));
 
-adminRouter.put('/plans/:id', async (req, res) => {
+adminRouter.put('/plans/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Plan not found' });
@@ -881,9 +883,9 @@ adminRouter.put('/plans/:id', async (req, res) => {
     return;
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/plans/:id', async (req, res) => {
+adminRouter.delete('/plans/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Plan not found' });
@@ -898,10 +900,10 @@ adminRouter.delete('/plans/:id', async (req, res) => {
     return;
   }
   res.json({ ok: true });
-});
+}));
 
 // 4. SUBSCRIPTIONS & RENEWAL WORKFLOW
-adminRouter.get('/subscriptions', async (req, res) => {
+adminRouter.get('/subscriptions', route(async (req, res) => {
   const todayIST = getTodayIST();
   const statusFilter = String(req.query.status || 'all');
   const planId = req.query.planId ? String(req.query.planId) : '';
@@ -989,9 +991,9 @@ adminRouter.get('/subscriptions', async (req, res) => {
     });
 
   res.json({ subscriptions: enriched });
-});
+}));
 
-adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) => {
+adminRouter.post('/subscriptions/renew', mutation(async (req: AuthenticatedRequest, res) => {
   const body = req.body as Record<string, unknown>;
   const memberDbId = String(body.member_db_id || '');
   const planIdStr = body.plan_id ? String(body.plan_id) : null;
@@ -1057,13 +1059,13 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
     }
   }
 
-  if (!planName || !expiryDate) {
+  if (!planName || !validDate(startDate) || !validDate(expiryDate) || expiryDate < startDate) {
     res.status(400).json({ error: 'Membership plan and expiry date are required.' });
     return;
   }
 
   const amountPaid = Math.max(0, Number(body.amount_paid ?? 0));
-  if (amountPaid > totalFee) {
+  if (!Number.isFinite(totalFee) || !Number.isFinite(amountPaid) || amountPaid > totalFee) {
     res.status(400).json({ error: 'Amount paid cannot exceed total fee.' });
     return;
   }
@@ -1141,14 +1143,14 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
     enabled: true,
   }).lean()) as { meta_template_name: string | null; body: string } | null;
 
-  if (waTpl && (await getWhatsAppConfigStatus()).configured && member.whatsapp_opt_in) {
+  if (waTpl && member.whatsapp_opt_in) {
     const msg = interpolateTemplate(waTpl.body, {
       member_name: member.full_name,
       member_id: member.member_id,
       plan_name: planName,
       expiry_date: expiryDate,
     });
-    void sendWhatsAppMessage({
+    await sendWhatsAppMessage({
       memberDbId,
       subscriptionId: newSubId,
       mobile: member.mobile,
@@ -1156,14 +1158,6 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
       messageBody: msg,
       metaTemplateName: waTpl.meta_template_name,
       templateParams: [member.full_name, planName, expiryDate],
-      attachment: renewalReceiptPdf
-        ? {
-            filename: `${receiptNo}.pdf`,
-            content: renewalReceiptPdf,
-            contentType: 'application/pdf',
-            caption: msg,
-          }
-        : undefined,
       type: 'renewal_confirmation',
       title: `Renewal Confirmation (${member.member_id})`,
       dedupeKey: `whatsapp:renewal_confirmation:${newSubId}`,
@@ -1176,7 +1170,7 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
     enabled: true,
   }).lean()) as { subject: string | null; body: string } | null;
 
-  if (emailTpl && (await getEmailConfigStatus()).configured && member.email) {
+  if (emailTpl && member.email) {
     const bodyText = interpolateTemplate(emailTpl.body, {
       member_name: member.full_name,
       member_id: member.member_id,
@@ -1189,7 +1183,7 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
       plan_name: planName,
       expiry_date: expiryDate,
     });
-    void sendEmailMessage({
+    await sendEmailMessage({
       memberDbId,
       subscriptionId: newSubId,
       toEmail: member.email,
@@ -1205,9 +1199,9 @@ adminRouter.post('/subscriptions/renew', async (req: AuthenticatedRequest, res) 
   }
 
   res.status(201).json({ ok: true, subscription_id: newSubId, receipt_number: receiptNo });
-});
+}));
 
-adminRouter.put('/subscriptions/:id', async (req, res) => {
+adminRouter.put('/subscriptions/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Subscription not found' });
@@ -1229,7 +1223,7 @@ adminRouter.put('/subscriptions/:id', async (req, res) => {
   };
 
   const fee = Number(total_fee);
-  if (!start_date || !expiry_date || Number.isNaN(fee) || fee < existing.amount_paid) {
+  if (!validDate(String(start_date || '')) || !validDate(String(expiry_date || '')) || String(expiry_date) < String(start_date) || !Number.isFinite(fee) || fee < existing.amount_paid) {
     res.status(400).json({ error: 'Valid dates and total fee (>= amount already paid) are required.' });
     return;
   }
@@ -1243,10 +1237,10 @@ adminRouter.put('/subscriptions/:id', async (req, res) => {
   await existing.save();
 
   res.json({ ok: true });
-});
+}));
 
 // 5. PAYMENT MANAGEMENT
-adminRouter.get('/payments', async (req, res) => {
+adminRouter.get('/payments', route(async (req, res) => {
   const search = String(req.query.search || '').trim().toLowerCase();
   const method = String(req.query.method || 'all');
   const fromDate = String(req.query.fromDate || '');
@@ -1314,9 +1308,9 @@ adminRouter.get('/payments', async (req, res) => {
     payments: filtered,
     summary: { todayCollection, monthCollection, filteredTotal },
   });
-});
+}));
 
-adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
+adminRouter.post('/payments', mutation(async (req: AuthenticatedRequest, res) => {
   const { subscription_id, amount, payment_method, payment_date, reference_id, notes, send_receipt } =
     req.body as {
       subscription_id?: string;
@@ -1354,7 +1348,7 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'Payment amount must be greater than zero.' });
     return;
   }
-  if (amt > sub.pending_amount + 0.01) {
+  if (amt > sub.pending_amount) {
     res.status(400).json({ error: `Payment exceeds pending balance of INR ${sub.pending_amount}.` });
     return;
   }
@@ -1363,6 +1357,9 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
     ? String(payment_method)
     : 'Cash';
   const payDate = payment_date || getTodayIST();
+  if (!validDate(payDate) || Math.abs(amt * 100 - Math.round(amt * 100)) > 0.000001) {
+    res.status(400).json({ error: 'Enter a valid payment date and amount with at most two decimals.' }); return;
+  }
   const receiptNumber = await generateReceiptNumber();
 
   const newPaid = Number((sub.amount_paid + amt).toFixed(2));
@@ -1384,7 +1381,7 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
   sub.pending_amount = newPending;
   await sub.save();
 
-  if (send_receipt) {
+  if (send_receipt !== false) {
     const paymentReceiptPdf = generatePaymentReceiptPdf({
       receiptNumber,
       paymentDate: payDate,
@@ -1400,11 +1397,11 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
       notes: notes?.trim() || null,
     });
 
-    if (mem.email && (await getEmailConfigStatus()).configured) {
+    if (mem.email) {
       const tpl = (await NotificationTemplateModel.findOne({
         template_key: 'payment_receipt',
         channel: 'email',
-      }).lean()) as { subject: string | null; body: string } | null;
+      }).lean()) as { enabled: boolean; subject: string | null; body: string } | null;
 
       const bodyText = tpl
         ? interpolateTemplate(tpl.body, {
@@ -1425,7 +1422,7 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
           })
         : `TITAN X Payment Receipt – ${receiptNumber}`;
 
-      void sendEmailMessage({
+      if (tpl?.enabled !== false) await sendEmailMessage({
         memberDbId: String(mem._id),
         subscriptionId: String(sub._id),
         toEmail: mem.email,
@@ -1439,24 +1436,21 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
           },
         ],
         type: 'payment_receipt',
+        dedupeKey: 'email:receipt:' + receiptNumber,
         title: `Payment Receipt ${receiptNumber}`,
       });
     }
 
-    if (mem.whatsapp_opt_in && (await getWhatsAppConfigStatus()).configured) {
+    if (mem.whatsapp_opt_in) {
       const waMsg = `Hello ${mem.full_name}!\n\nPayment received at TITAN X.\nReceipt #: ${receiptNumber}\nAmount Paid: INR ${amt}\nPlan: ${sub.plan_name}\nPending Balance: INR ${newPending}\n\nThank you!`;
-      void sendWhatsAppMessage({
+      await sendWhatsAppMessage({
         memberDbId: String(mem._id),
         subscriptionId: String(sub._id),
         mobile: mem.mobile,
         optIn: true,
         messageBody: waMsg,
-        attachment: {
-          filename: `${receiptNumber}.pdf`,
-          content: paymentReceiptPdf,
-          contentType: 'application/pdf',
-          caption: waMsg,
-        },
+        templateParams: [mem.full_name, String(amt), receiptNumber],
+        dedupeKey: 'whatsapp:receipt:' + receiptNumber,
         type: 'payment_receipt',
         title: `WhatsApp Receipt ${receiptNumber}`,
       });
@@ -1468,10 +1462,18 @@ adminRouter.post('/payments', async (req: AuthenticatedRequest, res) => {
     receipt_number: receiptNumber,
     pending_amount: newPending,
   });
-});
+}));
 
 // 6. NOTIFICATIONS, REMINDERS & INTEGRATIONS
-adminRouter.get('/notifications', async (req, res) => {
+adminRouter.get('/notifications/summary', route(async (_req, res) => {
+  const [count, notifications] = await Promise.all([
+    NotificationModel.countDocuments({ channel: 'in_app', status: 'unread' }),
+    NotificationModel.find({ channel: 'in_app' }).sort({ created_at: -1 }).limit(6).select('title message status created_at').lean(),
+  ]);
+  res.json({ count, notifications: notifications.map(n => ({ ...n, id: String(n._id) })) });
+}));
+
+adminRouter.get('/notifications', route(async (req, res) => {
   const channel = String(req.query.channel || 'all');
   const status = String(req.query.status || 'all');
 
@@ -1484,7 +1486,7 @@ adminRouter.get('/notifications', async (req, res) => {
   if (status !== 'all') query.status = status;
 
   const rows = (await NotificationModel.find(query)
-    .populate('member_db_id')
+    .populate('member_db_id', 'member_id full_name mobile')
     .sort({ created_at: -1, _id: -1 })
     .limit(200)
     .lean()) as Array<Record<string, unknown>>;
@@ -1500,7 +1502,7 @@ adminRouter.get('/notifications', async (req, res) => {
       full_name: mem ? String(mem.full_name) : null,
       mobile: mem ? String(mem.mobile) : null,
       title: n.title,
-      message: n.message,
+      message: n.type === 'password_reset' ? 'Password reset requested' : n.message,
       status: n.status,
       external_message_id: n.external_message_id,
       error_message: n.error_message,
@@ -1515,9 +1517,9 @@ adminRouter.get('/notifications', async (req, res) => {
     whatsappStatus: await getWhatsAppConfigStatus(),
     emailStatus: await getEmailConfigStatus(),
   });
-});
+}));
 
-adminRouter.post('/notifications/mark-read', async (req, res) => {
+adminRouter.post('/notifications/mark-read', mutation(async (req, res) => {
   const { id, all } = req.body as { id?: string; all?: boolean };
   if (all) {
     await NotificationModel.updateMany(
@@ -1531,9 +1533,9 @@ adminRouter.post('/notifications/mark-read', async (req, res) => {
     );
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/notifications', async (req, res) => {
+adminRouter.delete('/notifications', mutation(async (req, res) => {
   const scope = String(req.query.scope || 'read');
   if (scope === 'all') {
     await NotificationModel.deleteMany({ channel: 'in_app' });
@@ -1541,9 +1543,9 @@ adminRouter.delete('/notifications', async (req, res) => {
     await NotificationModel.deleteMany({ channel: 'in_app', status: 'read' });
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/notifications/:id', async (req, res) => {
+adminRouter.delete('/notifications/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Notification not found' });
@@ -1551,84 +1553,9 @@ adminRouter.delete('/notifications/:id', async (req, res) => {
   }
   await NotificationModel.deleteOne({ _id: id, channel: 'in_app' });
   res.json({ ok: true });
-});
+}));
 
-type BroadcastAudience = 'all' | 'active' | 'expiring_soon' | 'expired' | 'pending_dues';
-
-async function getAudienceMembers(audience: BroadcastAudience): Promise<
-  Array<{
-    _id: string;
-    member_id: string;
-    full_name: string;
-    mobile: string;
-    email: string | null;
-    whatsapp_opt_in: boolean;
-    plan_name: string;
-    expiry_date: string;
-    pending_amount: number;
-    computed_status: string;
-  }>
-> {
-  const todayIST = getTodayIST();
-  const members = (await MemberModel.find({ deleted_at: null })
-    .sort({ full_name: 1 })
-    .lean()) as Array<Record<string, unknown>>;
-
-  const subs = (await SubscriptionModel.find({ is_current: true }).lean()) as Array<
-    Record<string, unknown>
-  >;
-  const subByMember = new Map<string, Record<string, unknown>>();
-  for (const s of subs) {
-    subByMember.set(String(s.member_db_id), s);
-  }
-
-  const enriched = members.map((m) => {
-    const sub = subByMember.get(String(m._id));
-    const pendingAmt = sub ? Number(sub.pending_amount || 0) : 0;
-    const computed = sub
-      ? computeSubscriptionState(
-          {
-            expiry_date: String(sub.expiry_date),
-            pending_amount: pendingAmt,
-            status_override: sub.status_override ? String(sub.status_override) : null,
-          },
-          todayIST,
-        )
-      : { status: 'No Plan', daysRemaining: 0 };
-
-    return {
-      _id: String(m._id),
-      member_id: String(m.member_id),
-      full_name: String(m.full_name),
-      mobile: String(m.mobile),
-      email: m.email ? String(m.email) : null,
-      whatsapp_opt_in: Boolean(m.whatsapp_opt_in),
-      plan_name: sub ? String(sub.plan_name) : '',
-      expiry_date: sub ? String(sub.expiry_date) : '',
-      pending_amount: pendingAmt,
-      computed_status: computed.status,
-    };
-  });
-
-  if (audience === 'all') return enriched;
-  if (audience === 'active') {
-    return enriched.filter(
-      (m) =>
-        m.computed_status === 'Active' ||
-        m.computed_status === 'Expiring Soon' ||
-        m.computed_status === 'Pending Payment',
-    );
-  }
-  if (audience === 'expiring_soon') {
-    return enriched.filter((m) => m.computed_status === 'Expiring Soon');
-  }
-  if (audience === 'pending_dues') {
-    return enriched.filter((m) => m.pending_amount > 0);
-  }
-  return enriched.filter((m) => m.computed_status === 'Expired');
-}
-
-adminRouter.get('/notifications/broadcasts', async (_req, res) => {
+adminRouter.get('/notifications/broadcasts', route(async (_req, res) => {
   const [broadcastsRaw, allMembers] = await Promise.all([
     BroadcastModel.find().sort({ created_at: -1, _id: -1 }).limit(50).lean(),
     getAudienceMembers('all'),
@@ -1636,13 +1563,14 @@ adminRouter.get('/notifications/broadcasts', async (_req, res) => {
 
   const countGroup = (list: typeof allMembers) => ({
     total: list.length,
-    email: list.filter((m) => Boolean(m.email?.trim())).length,
-    whatsapp: list.filter((m) => m.whatsapp_opt_in && Boolean(m.mobile?.trim())).length,
+    email: list.filter((m) => m.marketing_email_opt_in && Boolean(m.email?.trim())).length,
   });
 
   res.json({
     broadcasts: (broadcastsRaw as Array<Record<string, unknown>>).map((b) => ({
       id: String(b._id),
+      delivered_count: b.delivered_count, opened_count: b.opened_count, clicked_count: b.clicked_count,
+      state: b.state, error_message: b.error_message, provider_id: b.provider_id,
       title: String(b.title),
       message: String(b.message),
       audience: String(b.audience),
@@ -1655,6 +1583,8 @@ adminRouter.get('/notifications/broadcasts', async (_req, res) => {
       created_by: String(b.created_by || 'admin'),
       created_at: b.created_at,
     })),
+    marketing: await GymSettingsModel.findOne({ singleton_key: 'default' }).select('resend_usage contacts_synced_at contact_sync_error').lean(),
+    configured: Boolean(process.env.RESEND_API_KEY && process.env.RESEND_SEGMENT_ID && (await getEmailConfigStatus()).fromAddress),
     audienceCounts: {
       all: countGroup(allMembers),
       active: countGroup(
@@ -1670,158 +1600,37 @@ adminRouter.get('/notifications/broadcasts', async (_req, res) => {
       pending_dues: countGroup(allMembers.filter((m) => m.pending_amount > 0)),
     },
   });
-});
+}));
 
-adminRouter.post('/notifications/broadcast', async (req: AuthenticatedRequest, res) => {
-  const { title, message, audience, channels, attachment } = req.body as {
-    title?: string;
-    message?: string;
-    audience?: BroadcastAudience;
-    channels?: Array<'in_app' | 'whatsapp' | 'email'>;
-    attachment?: {
-      filename?: string;
-      contentBase64?: string;
-      contentType?: string;
-    } | null;
-  };
-
-  const cleanTitle = title?.trim() || '';
-  const cleanMessage = message?.trim() || '';
-  const targetAudience: BroadcastAudience =
-    audience && ['all', 'active', 'expiring_soon', 'expired', 'pending_dues'].includes(audience)
-      ? audience
-      : 'all';
-  const selectedChannels = Array.isArray(channels)
-    ? channels.filter((c): c is 'in_app' | 'whatsapp' | 'email' =>
-        ['in_app', 'whatsapp', 'email'].includes(c),
-      )
-    : [];
-
-  if (!cleanTitle) {
-    res.status(400).json({ error: 'Broadcast title is required.' });
-    return;
+adminRouter.post('/notifications/broadcast', requireRole('owner'), mutation(async (req: AuthenticatedRequest, res) => {
+  const { title, message, audience = 'all', channels = ['email'], attachment } = req.body;
+  if (typeof title !== 'string' || !title.trim() || title.length > 200 || typeof message !== 'string' ||
+      !message.trim() || message.length > 20000 || !['all','active','expired','expiring_soon','pending_dues'].includes(audience) ||
+      !Array.isArray(channels) || !channels.length || channels.some(c => !['in_app','email'].includes(c))) {
+    res.status(400).json({ error: 'Choose an email or in-app channel, a valid audience, title and message.' }); return;
   }
-  if (!cleanMessage) {
-    res.status(400).json({ error: 'Broadcast message is required.' });
-    return;
+  const email = channels.includes('email');
+  if (email && (!process.env.RESEND_API_KEY || !process.env.RESEND_SEGMENT_ID || !(await getEmailConfigStatus()).fromAddress)) {
+    res.status(400).json({ error: 'Configure the Resend sender and dedicated segment before sending.' }); return;
   }
-  if (selectedChannels.length === 0) {
-    res.status(400).json({ error: 'Select at least one delivery channel.' });
-    return;
+  if (attachment && (!email || !process.env.PUBLIC_API_URL || typeof attachment.contentBase64 !== 'string' ||
+      typeof attachment.filename !== 'string' || !attachment.filename.trim() || attachment.contentBase64.length > 6990508)) {
+    res.status(400).json({ error: 'Email attachments require a public API URL and a file up to 5 MB.' }); return;
   }
-
-  const inMemoryAttachment =
-    attachment?.filename && attachment?.contentBase64
-      ? {
-          filename: String(attachment.filename).trim(),
-          content: Buffer.from(String(attachment.contentBase64), 'base64'),
-          contentType: attachment.contentType ? String(attachment.contentType) : 'application/octet-stream',
-        }
-      : null;
-
-  const members = await getAudienceMembers(targetAudience);
-  let sentCount = 0;
-  let failedCount = 0;
-  let skippedCount = 0;
-
-  if (selectedChannels.includes('in_app')) {
-    await createInAppAlert(
-      'broadcast',
-      `Broadcast: ${cleanTitle}`,
-      `${cleanMessage}${inMemoryAttachment ? ` [Attachment: ${inMemoryAttachment.filename}]` : ''} (Audience: ${targetAudience.replace('_', ' ')} · ${members.length} members)`,
-    );
-    sentCount += 1;
-  }
-
-  const sendExternal =
-    selectedChannels.includes('email') || selectedChannels.includes('whatsapp');
-
-  if (sendExternal && members.length > 0) {
-    for (const member of members) {
-      const personalized = interpolateTemplate(cleanMessage, {
-        member_name: member.full_name,
-        member_id: member.member_id,
-        plan_name: member.plan_name,
-        expiry_date: member.expiry_date,
-        pending_amount: member.pending_amount,
-      });
-
-      if (selectedChannels.includes('email')) {
-        if (!member.email?.trim()) {
-          skippedCount += 1;
-        } else {
-          const emailRes = await sendEmailMessage({
-            memberDbId: member._id,
-            toEmail: member.email,
-            subject: cleanTitle,
-            bodyText: personalized,
-            attachments: inMemoryAttachment ? [inMemoryAttachment] : undefined,
-            type: 'broadcast',
-            title: `Broadcast: ${cleanTitle}`,
-          });
-          if (emailRes.ok) sentCount += 1;
-          else failedCount += 1;
-        }
-      }
-
-      if (selectedChannels.includes('whatsapp')) {
-        if (!member.whatsapp_opt_in || !member.mobile?.trim()) {
-          skippedCount += 1;
-        } else {
-          const waRes = await sendWhatsAppMessage({
-            memberDbId: member._id,
-            mobile: member.mobile,
-            optIn: member.whatsapp_opt_in,
-            messageBody: personalized,
-            attachment: inMemoryAttachment
-              ? {
-                  ...inMemoryAttachment,
-                  caption: personalized,
-                }
-              : undefined,
-            type: 'broadcast',
-            title: `Broadcast: ${cleanTitle}`,
-          });
-          if (waRes.ok) sentCount += 1;
-          else failedCount += 1;
-        }
-      }
-    }
-  }
-
+  const members = await getAudienceMembers(audience);
+  const eligible = new Set(members.filter(m => m.marketing_email_opt_in && m.email).map(m => m.email!.trim().toLowerCase()));
+  if (email && !eligible.size) { res.status(400).json({ error: 'No selected members have opted in to marketing email.' }); return; }
   const created = await BroadcastModel.create({
-    title: cleanTitle,
-    message: cleanMessage,
-    audience: targetAudience,
-    channels: selectedChannels,
-    attachment_name: inMemoryAttachment?.filename || null,
-    target_count: members.length,
-    sent_count: sentCount,
-    failed_count: failedCount,
-    skipped_count: skippedCount,
-    created_by: req.admin?.name || 'admin',
+    title: title.trim(), message: message.trim(), audience, channels, state: email ? 'queued' : 'completed',
+    target_count: members.length, skipped_count: email ? members.length - eligible.size : 0,
+    created_by: req.admin?.name, attachment_name: attachment?.filename,
+    ...(attachment ? { attachment_token: randomBytes(32).toString('hex'), attachment_data: Buffer.from(attachment.contentBase64, 'base64') } : {}),
   });
+  if (channels.includes('in_app')) await createInAppAlert('broadcast', title.trim(), message.trim());
+  res.status(202).json({ ok: true, broadcast: { id: String(created._id), title: created.title, state: created.state } });
+}));
 
-  res.status(201).json({
-    ok: true,
-    broadcast: {
-      id: String(created._id),
-      title: created.title,
-      message: created.message,
-      audience: created.audience,
-      channels: created.channels,
-      attachment_name: created.attachment_name || null,
-      target_count: created.target_count,
-      sent_count: created.sent_count,
-      failed_count: created.failed_count,
-      skipped_count: created.skipped_count,
-      created_by: created.created_by,
-      created_at: created.created_at,
-    },
-  });
-});
-
-adminRouter.get('/templates', async (_req, res) => {
+adminRouter.get('/templates', route(async (_req, res) => {
   const rows = (await NotificationTemplateModel.find()
     .sort({ channel: 1, _id: 1 })
     .lean()) as Array<Record<string, unknown>>;
@@ -1838,9 +1647,9 @@ adminRouter.get('/templates', async (_req, res) => {
       body: t.body,
     })),
   });
-});
+}));
 
-adminRouter.put('/templates/:id', async (req, res) => {
+adminRouter.put('/templates/:id', requireRole('owner'), mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Template not found' });
@@ -1870,9 +1679,9 @@ adminRouter.put('/templates/:id', async (req, res) => {
     },
   );
   res.json({ ok: true });
-});
+}));
 
-adminRouter.post('/reminders/manual', async (req, res) => {
+adminRouter.post('/reminders/manual', mutation(async (req, res) => {
   const { member_db_id, channel, custom_message, reminder_type } = req.body as {
     member_db_id?: string;
     channel?: 'whatsapp' | 'email';
@@ -1909,11 +1718,7 @@ adminRouter.post('/reminders/manual', async (req, res) => {
     pending_amount?: number;
   } | null;
 
-  const todayIST = getTodayIST();
   const pendingAmt = Number(currentSub?.pending_amount || 0);
-  const state = currentSub?.expiry_date
-    ? computeSubscriptionState({ expiry_date: currentSub.expiry_date, pending_amount: pendingAmt }, todayIST)
-    : { daysRemaining: 0 };
 
   const isDueReminder = reminder_type === 'due';
   const defaultMsg =
@@ -1933,6 +1738,7 @@ adminRouter.post('/reminders/manual', async (req, res) => {
       memberDbId: String(member._id),
       subscriptionId: currentSub ? String(currentSub._id) : null,
       toEmail: member.email,
+      dedupeKey: 'manual-email:' + (req.get('Idempotency-Key') || randomBytes(16).toString('hex')) + ':' + member._id,
       subject: isDueReminder
         ? `TITAN X Pending Fee Reminder (${member.member_id}) – INR ${pendingAmt.toLocaleString('en-IN')}`
         : `TITAN X Membership Update – ${member.member_id}`,
@@ -1946,49 +1752,29 @@ adminRouter.post('/reminders/manual', async (req, res) => {
     return;
   }
 
-  const waLink = buildWhatsAppChatLink(member.mobile, defaultMsg);
-  const result = await sendWhatsAppMessage({
-    memberDbId: String(member._id),
-    subscriptionId: currentSub ? String(currentSub._id) : null,
-    mobile: member.mobile,
-    optIn: Boolean(member.whatsapp_opt_in),
-    messageBody: defaultMsg,
-    type: isDueReminder ? 'due_reminder' : 'manual_reminder',
-    title: isDueReminder
-      ? `Due Reminder WhatsApp (${member.member_id})`
-      : `Manual WhatsApp (${member.member_id})`,
-    templateParams: [
-      member.full_name,
-      currentSub?.expiry_date || todayIST,
-      String(Math.max(0, state.daysRemaining)),
-    ],
-  });
+  res.status(400).json({ error: 'Manual reminders are available by email.' });
+}));
 
-  res.status(result.ok ? 200 : 400).json({ ...result, waLink });
-});
-
-adminRouter.post('/reminders/run-daily', async (_req, res) => {
+adminRouter.post('/reminders/run-daily', route(async (_req, res) => {
   const result = await runDailyExpiryAndReminderJob(true);
   res.json(result);
-});
+}));
 
-adminRouter.post('/integrations/whatsapp/test', async (req, res) => {
-  const { mobile } = req.body as { mobile?: string };
-  if (!mobile || String(mobile).replace(/\D/g, '').length < 10) {
-    res.status(400).json({ error: 'Enter a valid 10-digit recipient mobile number for test delivery.' });
-    return;
+adminRouter.post('/emergency-closure', requireRole('owner'), mutation(async (req, res) => {
+  const date = String(req.body?.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < getTodayIST() || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+    res.status(400).json({ error: 'Choose today or a future closure date.' }); return;
   }
-  const result = await sendWhatsAppMessage({
-    mobile: String(mobile),
-    optIn: true,
-    messageBody: 'TITAN X Test Message: WhatsApp Cloud API integration is active.',
-    type: 'integration_test',
-    title: 'WhatsApp Integration Test',
-  });
-  res.status(result.ok ? 200 : 400).json(result);
-});
+  const members = await MemberModel.find({ deleted_at: null, whatsapp_opt_in: true }).select('full_name mobile').lean();
+  for (const member of members) {
+    await sendWhatsAppMessage({ memberDbId: String(member._id), mobile: member.mobile, optIn: true,
+      type: 'emergency_closure', title: 'Emergency gym closure', messageBody: 'Gym closed on ' + date,
+      templateParams: [member.full_name, date], dedupeKey: 'whatsapp:closure:' + date + ':' + member._id });
+  }
+  res.status(202).json({ ok: true, eligible: members.length });
+}));
 
-adminRouter.post('/integrations/email/test', async (req, res) => {
+adminRouter.post('/integrations/email/test', requireRole('owner'), route(async (req, res) => {
   const { email } = req.body as { email?: string };
   if (!email || !String(email).includes('@')) {
     res.status(400).json({ error: 'Enter a valid recipient email address.' });
@@ -2002,19 +1788,19 @@ adminRouter.post('/integrations/email/test', async (req, res) => {
     title: 'Email Integration Test',
   });
   res.status(result.ok ? 200 : 400).json(result);
-});
+}));
 
 // 8. DETAILED ANALYTICS & REPORTS / EXPORTS
-adminRouter.get('/analytics', async (req, res) => {
+adminRouter.get('/analytics', route(async (req, res) => {
   const report = await getAnalyticsReport({
     preset: req.query.preset ? String(req.query.preset) : undefined,
     fromDate: req.query.fromDate ? String(req.query.fromDate) : undefined,
     toDate: req.query.toDate ? String(req.query.toDate) : undefined,
   });
   res.json(report);
-});
+}));
 
-adminRouter.get('/analytics/export', async (req, res) => {
+adminRouter.get('/analytics/export', route(async (req, res) => {
   const report = await getAnalyticsReport({
     preset: req.query.preset ? String(req.query.preset) : undefined,
     fromDate: req.query.fromDate ? String(req.query.fromDate) : undefined,
@@ -2044,9 +1830,9 @@ adminRouter.get('/analytics/export', async (req, res) => {
   );
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.send(buffer);
-});
+}));
 
-adminRouter.post('/exports/custom', async (req, res) => {
+adminRouter.post('/exports/custom', route(async (req, res) => {
   const { datasetType, fromDate, toDate, search, columns, sheetTitle } = req.body as {
     datasetType?: ExportType;
     fromDate?: string;
@@ -2086,9 +1872,9 @@ adminRouter.post('/exports/custom', async (req, res) => {
   );
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.send(buffer);
-});
+}));
 
-adminRouter.get('/exports/preview', async (req, res) => {
+adminRouter.get('/exports/preview', route(async (req, res) => {
   const type = String(req.query.type || 'all_members') as ExportType;
   const dataset = await buildExportDataset(type, {
     startDate: req.query.startDate ? String(req.query.startDate) : undefined,
@@ -2101,9 +1887,9 @@ adminRouter.get('/exports/preview', async (req, res) => {
     totalRows: dataset.rows.length,
     previewRows: dataset.rows.slice(0, 50),
   });
-});
+}));
 
-adminRouter.get('/exports/download', async (req, res) => {
+adminRouter.get('/exports/download', route(async (req, res) => {
   const type = String(req.query.type || 'all_members') as ExportType;
   const format = String(req.query.format || 'xlsx');
   const dataset = await buildExportDataset(type, {
@@ -2129,10 +1915,10 @@ adminRouter.get('/exports/download', async (req, res) => {
   );
   res.setHeader('Content-Disposition', `attachment; filename="${dataset.filenamePrefix}_${dateTag}.xlsx"`);
   res.send(buffer);
-});
+}));
 
 // 9. SETTINGS & WEBSITE INQUIRIES
-adminRouter.get('/settings', async (_req, res) => {
+adminRouter.get('/settings', route(async (_req, res) => {
   const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).lean();
   const devices = await DeviceIntegrationModel.find().lean();
   const inquiries = (await ContactInquiryModel.find().sort({ created_at: -1 }).limit(50).lean()).map(
@@ -2148,9 +1934,9 @@ adminRouter.get('/settings', async (_req, res) => {
     whatsappStatus: await getWhatsAppConfigStatus(),
     emailStatus: await getEmailConfigStatus(),
   });
-});
+}));
 
-adminRouter.put('/settings', requireRole('owner'), async (req, res) => {
+adminRouter.put('/settings', requireRole('owner'), mutation(async (req, res) => {
   const b = req.body as Record<string, unknown>;
   const update: Record<string, unknown> = {};
   if (b.gym_name) update.gym_name = String(b.gym_name).trim();
@@ -2159,7 +1945,13 @@ adminRouter.put('/settings', requireRole('owner'), async (req, res) => {
   if (b.address) update.address = String(b.address).trim();
   if (b.hours_mon_sat) update.hours_mon_sat = String(b.hours_mon_sat).trim();
   if (b.hours_sun) update.hours_sun = String(b.hours_sun).trim();
-  if (b.maps_url) update.maps_url = String(b.maps_url).trim();
+  if (b.maps_url) {
+    try {
+      const url = new URL(String(b.maps_url));
+      if (!['https:', 'http:'].includes(url.protocol)) throw new Error();
+      update.maps_url = url.href;
+    } catch { res.status(400).json({ error: 'Enter a valid map URL.' }); return; }
+  }
   if (b.reminder_hour_ist !== undefined) {
     update.reminder_hour_ist = Math.min(23, Math.max(0, Number(b.reminder_hour_ist)));
   }
@@ -2176,9 +1968,9 @@ adminRouter.put('/settings', requireRole('owner'), async (req, res) => {
 
   await GymSettingsModel.updateOne({ singleton_key: 'default' }, { $set: update }, { upsert: true });
   res.json({ ok: true });
-});
+}));
 
-adminRouter.put('/inquiries/:id', async (req, res) => {
+adminRouter.put('/inquiries/:id', mutation(async (req, res) => {
   const { id } = req.params;
   if (!isValidObjectId(id)) {
     res.status(404).json({ error: 'Inquiry not found' });
@@ -2187,7 +1979,7 @@ adminRouter.put('/inquiries/:id', async (req, res) => {
   const status = req.body?.status === 'resolved' ? 'resolved' : 'new';
   await ContactInquiryModel.updateOne({ _id: id }, { $set: { status } });
   res.json({ ok: true });
-});
+}));
 
 // 10. RECYCLE BIN (30-Day Soft Delete Recovery)
 const RECYCLE_RETENTION_DAYS = 30;
@@ -2215,7 +2007,7 @@ export async function purgeExpiredRecycleBin(): Promise<void> {
   });
 }
 
-adminRouter.get('/recycle-bin', async (_req, res) => {
+adminRouter.get('/recycle-bin', route(async (_req, res) => {
   await purgeExpiredRecycleBin();
   const nowMs = Date.now();
   const calcDaysLeft = (deletedAt: Date | string) => {
@@ -2250,9 +2042,9 @@ adminRouter.get('/recycle-bin', async (_req, res) => {
       days_remaining: calcDaysLeft(p.deleted_at as Date),
     })),
   });
-});
+}));
 
-adminRouter.post('/recycle-bin/restore', async (req, res) => {
+adminRouter.post('/recycle-bin/restore', mutation(async (req, res) => {
   const { type, id } = req.body as { type?: 'member' | 'plan'; id?: string };
   if (!id || !isValidObjectId(id) || (type !== 'member' && type !== 'plan')) {
     res.status(400).json({ error: 'Invalid restore request.' });
@@ -2295,15 +2087,18 @@ adminRouter.post('/recycle-bin/restore', async (req, res) => {
     return;
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/recycle-bin/:type/:id', async (req, res) => {
+adminRouter.delete('/recycle-bin/:type/:id', route(async (req, res) => {
   const { type, id } = req.params;
   if (!isValidObjectId(id) || (type !== 'member' && type !== 'plan')) {
     res.status(400).json({ error: 'Invalid delete request.' });
     return;
   }
   if (type === 'member') {
+    if (!await MemberModel.exists({ _id: id, deleted_at: { $ne: null } })) {
+      res.status(404).json({ error: 'Deleted member not found.' }); return;
+    }
     await Promise.all([
       SubscriptionModel.deleteMany({ member_db_id: id }),
       PaymentModel.deleteMany({ member_db_id: id }),
@@ -2314,9 +2109,9 @@ adminRouter.delete('/recycle-bin/:type/:id', async (req, res) => {
     await MembershipPlanModel.deleteOne({ _id: id, deleted_at: { $ne: null } });
   }
   res.json({ ok: true });
-});
+}));
 
-adminRouter.delete('/recycle-bin', async (_req, res) => {
+adminRouter.delete('/recycle-bin', route(async (_req, res) => {
   const deletedMembers = (await MemberModel.find({ deleted_at: { $ne: null } })
     .select('_id')
     .lean()) as Array<{ _id: unknown }>;
@@ -2331,10 +2126,10 @@ adminRouter.delete('/recycle-bin', async (_req, res) => {
   }
   await MembershipPlanModel.deleteMany({ deleted_at: { $ne: null } });
   res.json({ ok: true });
-});
+}));
 
 // 11. BULK EXCEL IMPORT
-adminRouter.get('/import/template', async (_req, res) => {
+adminRouter.get('/import/template', route(async (_req, res) => {
   const buffer = await generateBulkImportTemplateBuffer();
   res.setHeader(
     'Content-Type',
@@ -2345,9 +2140,9 @@ adminRouter.get('/import/template', async (_req, res) => {
     'attachment; filename="titanx_bulk_import_template.xlsx"',
   );
   res.send(buffer);
-});
+}));
 
-adminRouter.post('/import/members', async (req: AuthenticatedRequest, res) => {
+adminRouter.post('/import/members', route(async (req: AuthenticatedRequest, res) => {
   const { fileBase64 } = req.body as { fileBase64?: string };
   if (!fileBase64 || typeof fileBase64 !== 'string') {
     res.status(400).json({ error: 'Excel file data (fileBase64) is required.' });
@@ -2363,4 +2158,4 @@ adminRouter.post('/import/members', async (req: AuthenticatedRequest, res) => {
       error: err instanceof Error ? err.message : 'Failed to parse Excel file.',
     });
   }
-});
+}));

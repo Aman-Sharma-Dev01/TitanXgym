@@ -1,3 +1,5 @@
+import { drainDeliveries } from './deliveryWorker.ts';
+import { runMarketing } from './marketingService.ts';
 import cron from 'node-cron';
 import { isMongoConnected } from '../db/mongo.ts';
 import {
@@ -60,7 +62,8 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
     }
 
     const subs = await SubscriptionModel.find({ is_current: true })
-      .populate('member_db_id')
+      .select('member_db_id plan_name expiry_date pending_amount status_override')
+      .populate('member_db_id', 'member_id full_name mobile email whatsapp_opt_in deleted_at')
       .lean();
 
     const templates = (await NotificationTemplateModel.find({ enabled: true }).lean()) as Array<{
@@ -144,16 +147,7 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
       for (const tpl of templates) {
         if (tpl.days_offset === null || tpl.days_offset !== state.daysRemaining) continue;
         const dedupeKey = `${tpl.channel}:${tpl.template_key}:${subId}:${expiryDate}`;
-        const existing = (await NotificationModel.findOne({ dedupe_key: dedupeKey }).lean()) as
-          | { status: string; retry_count: number }
-          | null;
-
-        if (
-          existing &&
-          (existing.status === 'sent' || existing.status === 'delivered' || existing.retry_count >= 2)
-        ) {
-          continue;
-        }
+        if (await NotificationModel.exists({ dedupe_key: dedupeKey })) continue;
 
         const msgText = interpolateTemplate(tpl.body, {
           member_name: fullName,
@@ -164,6 +158,7 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
         });
 
         if (tpl.channel === 'whatsapp') {
+          if (!optIn) continue;
           whatsappAttempted++;
           await sendWhatsAppMessage({
             memberDbId,
@@ -226,33 +221,16 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
   }
 }
 
+export async function schedulerTick() {
+  if (!isMongoConnected()) return;
+  const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).select('reminder_hour_ist').lean();
+  if (getNowIST().hour >= (settings?.reminder_hour_ist ?? 9)) await runDailyExpiryAndReminderJob();
+  await Promise.all([drainDeliveries(), runMarketing()]);
+}
+
 export function startScheduler(): void {
-  if (cronTask) {
-    cronTask.stop();
-    cronTask = null;
-  }
-
-  const checkAndRun = async () => {
-    if (!isMongoConnected()) return;
-    const settings = (await GymSettingsModel.findOne({ singleton_key: 'default' }).lean()) as
-      | { reminder_hour_ist?: number }
-      | null;
-    const targetHour = settings?.reminder_hour_ist ?? 9;
-    const nowIST = getNowIST();
-    if (nowIST.hour >= targetHour) {
-      await runDailyExpiryAndReminderJob(false);
-    }
-  };
-
-  cronTask = cron.schedule(
-    '*/15 * * * *',
-    () => {
-      void checkAndRun();
-    },
-    { timezone: 'Asia/Kolkata' },
-  );
-
-  setTimeout(() => {
-    void checkAndRun();
-  }, 3000);
+  cronTask?.stop();
+  const tick = () => schedulerTick().catch(() => console.error('Notification scheduler tick failed'));
+  cronTask = cron.schedule('* * * * *', tick, { timezone: 'Asia/Kolkata', noOverlap: true });
+  setTimeout(tick, 1000).unref();
 }

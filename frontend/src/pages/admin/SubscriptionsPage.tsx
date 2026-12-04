@@ -1,3 +1,4 @@
+import { AsyncForm, AsyncButton, SubmitButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -5,7 +6,6 @@ import {
   Edit2,
   Eye,
   Mail,
-  MessageCircle,
   RefreshCw,
   Search,
   X,
@@ -13,7 +13,6 @@ import {
 import {
   addDurationClient,
   apiFetch,
-  buildWaLink,
   formatDateIN,
   formatINR,
   getTodayISTClient,
@@ -36,7 +35,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
   const [search, setSearch] = useState('');
   const [expFrom, setExpFrom] = useState('');
   const [expTo, setExpTo] = useState('');
-  const [toast, setToast] = useState<{ ok: boolean; msg: string; waLink?: string } | null>(null);
+  const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const [renewTarget, setRenewTarget] = useState<SubscriptionRecord | null>(null);
   const [renewForm, setRenewForm] = useState({
@@ -70,7 +69,11 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
     setStatus(defaultStatus);
   }, [defaultStatus]);
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadData = useCallback(async () => {
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -85,10 +88,13 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
         apiFetch<{ subscriptions: SubscriptionRecord[] }>(`/api/admin/subscriptions?${params.toString()}`),
         apiFetch<{ plans: MembershipPlan[] }>('/api/admin/plans'),
       ]);
+      if (generation !== requestGeneration.current) return;
       setSubscriptions(subRes.subscriptions);
       setPlans(planRes.plans);
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   }, [status, planId, paymentStatus, search, expFrom, expTo]);
 
@@ -197,6 +203,12 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
       setToast({ ok: false, msg: err instanceof Error ? err.message : 'Email failed' });
     }
   };
+
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadData} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -390,31 +402,15 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                           <CreditCard className="h-3.5 w-3.5" />
                         </button>
                       )}
-                      <a
-                        href={buildWaLink(
-                          s.mobile,
-                          `Hello ${s.full_name}, your TITAN X (${s.plan_name}) membership ${
-                            s.days_remaining < 0
-                              ? `expired on ${formatDateIN(s.expiry_date)}`
-                              : `expires on ${formatDateIN(s.expiry_date)}`
-                          }. Please renew to continue training.`,
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="rounded border border-white/15 p-1.5 text-emerald-400 hover:border-emerald-500/50"
-                        title="Contact via WhatsApp"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                      </a>
                       {s.email && (
-                        <button
+                        <AsyncButton
                           type="button"
-                          onClick={() => void sendEmailReminder(s)}
+                          action={() => sendEmailReminder(s)}
                           className="rounded border border-white/15 p-1.5 text-[#A0A0A0] hover:text-white"
                           title="Send Email Reminder"
                         >
                           <Mail className="h-3.5 w-3.5" />
-                        </button>
+                        </AsyncButton>
                       )}
                     </div>
                   </td>
@@ -437,7 +433,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleRenewSubmit(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handleRenewSubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs text-[#A0A0A0]">Membership Plan</label>
                 <select
@@ -527,11 +523,11 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <button type="button" onClick={() => setRenewTarget(null)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Confirm Renewal
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -548,7 +544,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleEditSubmit(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handleEditSubmit} className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-[#A0A0A0]">Start Date</label>
@@ -598,11 +594,11 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <button type="button" onClick={() => setEditTarget(null)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Save Changes
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -619,7 +615,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handlePaySubmit(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handlePaySubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs text-[#A0A0A0]">Amount (INR)</label>
                 <input
@@ -669,11 +665,11 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                 <button type="button" onClick={() => setPayTarget(null)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Record Payment
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}

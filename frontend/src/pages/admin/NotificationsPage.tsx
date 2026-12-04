@@ -1,3 +1,4 @@
+import { AsyncForm, AsyncButton, SubmitButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
 import type {
   BroadcastAudienceCounts,
@@ -55,6 +57,7 @@ const EVENT_PRESETS: Array<{
 ];
 
 export const NotificationsPage: React.FC = () => {
+  const { user } = useAuth();
   const [tab, setTab] = useState<'alerts' | 'broadcast' | 'logs' | 'templates'>('alerts');
   const [inAppList, setInAppList] = useState<NotificationRecord[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<NotificationRecord[]>([]);
@@ -79,11 +82,9 @@ export const NotificationsPage: React.FC = () => {
   const [broadcastChannels, setBroadcastChannels] = useState<{
     in_app: boolean;
     email: boolean;
-    whatsapp: boolean;
   }>({
-    in_app: true,
-    email: false,
-    whatsapp: false,
+    in_app: false,
+    email: true,
   });
   const [broadcastAttachment, setBroadcastAttachment] = useState<{
     filename: string;
@@ -93,35 +94,49 @@ export const NotificationsPage: React.FC = () => {
   } | null>(null);
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
 
+  const [campaignReady, setCampaignReady] = useState(false);
+  const [usage, setUsage] = useState('');
+  const [loading, setLoading] = useState(true);
+  const generation = React.useRef(0);
   const loadAll = useCallback(async () => {
-    const logChannelParam = filterChannel === 'all' ? 'logs' : filterChannel;
-    const [alertsRes, logsRes, tplRes, broadcastRes] = await Promise.all([
-      apiFetch<{
-        notifications: NotificationRecord[];
-        whatsappStatus: { configured: boolean };
-        emailStatus: { configured: boolean };
-      }>(`/api/admin/notifications?channel=in_app&status=${alertStatusFilter}`),
-      apiFetch<{
-        notifications: NotificationRecord[];
-      }>(`/api/admin/notifications?channel=${logChannelParam}&status=${filterStatus}`),
-      apiFetch<{ templates: NotificationTemplate[] }>('/api/admin/templates'),
-      apiFetch<{
-        broadcasts: BroadcastRecord[];
-        audienceCounts: BroadcastAudienceCounts;
-      }>('/api/admin/notifications/broadcasts'),
-    ]);
-    setInAppList(alertsRes.notifications);
-    setWaStatus(alertsRes.whatsappStatus);
-    setEmailStatus(alertsRes.emailStatus);
-    setDeliveryLogs(logsRes.notifications);
-    setTemplates(tplRes.templates);
-    setBroadcasts(broadcastRes.broadcasts);
-    setAudienceCounts(broadcastRes.audienceCounts);
-  }, [alertStatusFilter, filterChannel, filterStatus]);
+    const current = ++generation.current;
+    setLoading(true);
+    try {
+      if (tab === 'broadcast') {
+        const data = await apiFetch<{ broadcasts: BroadcastRecord[]; audienceCounts: BroadcastAudienceCounts; configured: boolean;
+          marketing?: { contact_sync_error?: string; resend_usage?: { contacts: { used: number; limit: number };
+            emails: { daily: { used: number; limit: number }; monthly: { used: number; limit: number } } } } }>('/api/admin/notifications/broadcasts');
+        if (current !== generation.current) return;
+        setBroadcasts(data.broadcasts); setAudienceCounts(data.audienceCounts); setCampaignReady(data.configured);
+        const limits = data.marketing?.resend_usage;
+        setUsage(limits ? 'Contacts ' + limits.contacts.used + '/' + limits.contacts.limit + ' / Daily email ' +
+          limits.emails.daily.used + '/' + (limits.emails.daily.limit ?? 'unlimited') + ' / Monthly email ' +
+          limits.emails.monthly.used + '/' + limits.emails.monthly.limit : '');
+        if (data.marketing?.contact_sync_error) setErrorMsg(data.marketing.contact_sync_error);
+      } else if (tab === 'templates') {
+        const data = await apiFetch<{ templates: NotificationTemplate[] }>('/api/admin/templates');
+        if (current === generation.current) setTemplates(data.templates);
+      } else {
+        const channel = tab === 'alerts' ? 'in_app' : filterChannel === 'all' ? 'logs' : filterChannel;
+        const status = tab === 'alerts' ? alertStatusFilter : filterStatus;
+        const data = await apiFetch<{ notifications: NotificationRecord[]; whatsappStatus: { configured: boolean }; emailStatus: { configured: boolean } }>(
+          '/api/admin/notifications?channel=' + channel + '&status=' + status);
+        if (current !== generation.current) return;
+        (tab === 'alerts' ? setInAppList : setDeliveryLogs)(data.notifications);
+        setWaStatus(data.whatsappStatus); setEmailStatus(data.emailStatus);
+      }
+    } catch (err) { if (current === generation.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load notifications.'); }
+    finally { if (current === generation.current) setLoading(false); }
+  }, [tab, alertStatusFilter, filterChannel, filterStatus]);
 
+  useEffect(() => { void loadAll(); return () => { generation.current++; }; }, [loadAll]);
+
+  const hasPendingCampaign = broadcasts.some(b => ['queued','preparing','dispatching','submitted'].includes(b.state || ''));
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    if (tab !== 'broadcast' || !hasPendingCampaign) return;
+    const timer = setInterval(() => { if (!document.hidden) void loadAll(); }, 15000);
+    return () => clearInterval(timer);
+  }, [tab, hasPendingCampaign, loadAll]);
 
   const markRead = async (id?: string) => {
     await apiFetch('/api/admin/notifications/mark-read', {
@@ -200,7 +215,7 @@ export const NotificationsPage: React.FC = () => {
     setToast(null);
     setErrorMsg(null);
 
-    const channels = (['in_app', 'email', 'whatsapp'] as const).filter(
+    const channels = (['in_app', 'email'] as const).filter(
       (c) => broadcastChannels[c],
     );
     if (!broadcastTitle.trim() || !broadcastMessage.trim()) {
@@ -234,9 +249,7 @@ export const NotificationsPage: React.FC = () => {
         }),
       });
       const b = res.broadcast;
-      setToast(
-        `Broadcast "${b.title}" completed: ${b.sent_count} sent · ${b.skipped_count} skipped · ${b.failed_count} failed (Audience: ${b.target_count} members).`,
-      );
+      setToast('Broadcast "' + b.title + '" ' + b.state + '.');
       setBroadcastTitle('');
       setBroadcastMessage('');
       setBroadcastAttachment(null);
@@ -262,15 +275,15 @@ export const NotificationsPage: React.FC = () => {
             In-app alert center, gym-wide event broadcasts, WhatsApp & Email logs, and templates.
           </p>
         </div>
-        <button
+        <AsyncButton
           type="button"
-          onClick={() => void handleRunDaily()}
+          action={() => handleRunDaily()}
           disabled={runningJob}
           className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60 whitespace-nowrap"
         >
           <Play className="h-3.5 w-3.5" />
           {runningJob ? 'Running Check...' : 'Run Daily Check Now'}
-        </button>
+        </AsyncButton>
       </div>
 
       {/* Integration Status Warnings */}
@@ -283,7 +296,7 @@ export const NotificationsPage: React.FC = () => {
                 <div className="font-semibold text-white">WhatsApp integration not configured</div>
                 <p className="mt-1 text-amber-200/80">
                   Set Meta Cloud API credentials in backend environment variables to enable automated
-                  WhatsApp reminders & broadcasts.{' '}
+                  automated WhatsApp utility notifications.{' '}
                   <Link to="/admin/settings" className="underline text-white">
                     Configure in Settings
                   </Link>
@@ -298,7 +311,7 @@ export const NotificationsPage: React.FC = () => {
                 <div className="font-semibold text-white">Email integration not configured</div>
                 <p className="mt-1 text-amber-200/80">
                   Configure Resend (or the legacy Gmail OAuth/SMTP fallback) on the server to dispatch
-                  automated email reminders & broadcasts.{' '}
+                  transactional email.{' '}
                   <Link to="/admin/settings" className="underline text-white">
                     View Email Settings
                   </Link>
@@ -329,7 +342,7 @@ export const NotificationsPage: React.FC = () => {
             { key: 'broadcast', label: `Broadcast Events (${broadcasts.length})` },
             { key: 'logs', label: `WhatsApp & Email Logs (${deliveryLogs.length})` },
             { key: 'templates', label: `Message Templates (${templates.length})` },
-          ].map((t) => (
+          ].filter(t => t.key !== 'broadcast' || user?.role === 'owner').map((t) => (
             <button
               key={t.key}
               type="button"
@@ -354,30 +367,32 @@ export const NotificationsPage: React.FC = () => {
               <option value="unread">Unread Only</option>
             </select>
             {unreadCount > 0 && (
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void markRead()}
+                action={() => markRead()}
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#EF1717] hover:underline"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 Mark All Read
-              </button>
+              </AsyncButton>
             )}
             {inAppList.some((n) => n.status === 'read') && (
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void clearAlerts('read')}
+                action={() => clearAlerts('read')}
                 className="inline-flex items-center gap-1 text-xs font-medium text-[#A0A0A0] hover:text-white"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Clear Read
-              </button>
+              </AsyncButton>
             )}
           </div>
         )}
       </div>
 
-      {tab === 'alerts' && (
+      {loading && <p role="status" className="text-sm text-neutral-400">Loading notifications...</p>}
+      {tab === 'broadcast' && usage && <p className="text-xs text-neutral-400">{usage}</p>}
+      {!loading && tab === 'alerts' && (
         <div className="space-y-3">
           {inAppList.length === 0 ? (
             <div className="rounded-lg border border-white/10 bg-[#151515] p-10 text-center text-sm text-[#A0A0A0]">
@@ -414,22 +429,22 @@ export const NotificationsPage: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {n.status === 'unread' && (
-                    <button
+                    <AsyncButton
                       type="button"
-                      onClick={() => void markRead(n.id)}
+                      action={() => markRead(n.id)}
                       className="rounded border border-white/15 px-3 py-1 text-xs text-white hover:border-[#EF1717] whitespace-nowrap"
                     >
                       Mark Read
-                    </button>
+                    </AsyncButton>
                   )}
-                  <button
+                  <AsyncButton
                     type="button"
-                    onClick={() => void dismissAlert(n.id)}
+                    action={() => dismissAlert(n.id)}
                     title="Dismiss notification"
                     className="rounded border border-white/10 p-1.5 text-[#A0A0A0] hover:border-[#EF1717]/50 hover:text-white"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </AsyncButton>
                 </div>
               </div>
             ))
@@ -440,8 +455,8 @@ export const NotificationsPage: React.FC = () => {
       {tab === 'broadcast' && (
         <div className="grid gap-6 lg:grid-cols-5">
           {/* Compose Broadcast */}
-          <form
-            onSubmit={(e) => void handleSendBroadcast(e)}
+          <AsyncForm
+            submit={handleSendBroadcast}
             className="lg:col-span-3 rounded-lg border border-white/10 bg-[#151515] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
@@ -507,8 +522,7 @@ export const NotificationsPage: React.FC = () => {
               {selectedAudienceStats && (
                 <p className="mt-1.5 text-[11px] text-[#A0A0A0]">
                   Reachable: <span className="text-white font-medium">{selectedAudienceStats.total}</span> members ·{' '}
-                  <span className="text-white font-medium">{selectedAudienceStats.email}</span> with email ·{' '}
-                  <span className="text-white font-medium">{selectedAudienceStats.whatsapp}</span> WhatsApp opt-in
+                  <span className="text-white font-medium">{selectedAudienceStats.email}</span> opted in to email
                 </p>
               )}
             </div>
@@ -539,18 +553,7 @@ export const NotificationsPage: React.FC = () => {
                     }
                     className="accent-[#EF1717]"
                   />
-                  Email {!emailStatus.configured && <span className="text-amber-400">(Not configured)</span>}
-                </label>
-                <label className="flex items-center gap-2 text-xs text-white cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={broadcastChannels.whatsapp}
-                    onChange={(e) =>
-                      setBroadcastChannels((prev) => ({ ...prev, whatsapp: e.target.checked }))
-                    }
-                    className="accent-[#EF1717]"
-                  />
-                  WhatsApp {!waStatus.configured && <span className="text-amber-400">(Not configured)</span>}
+                  Email {!campaignReady && <span className="text-amber-400">(Not configured)</span>}
                 </label>
               </div>
             </div>
@@ -598,7 +601,7 @@ export const NotificationsPage: React.FC = () => {
             {/* Optional In-Memory Attachment */}
             <div>
               <label className="block text-xs font-medium text-[#A0A0A0] mb-1.5">
-                Attachment (Optional – Image or PDF, max 5 MB, sent directly without saving to DB)
+                Attachment (Optional – Image or PDF, max 5 MB, included as a download link)
               </label>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-white/15 bg-[#080808] px-3 py-2 text-xs text-white hover:border-[#EF1717]">
@@ -631,16 +634,16 @@ export const NotificationsPage: React.FC = () => {
             </div>
 
             <div className="flex justify-end">
-              <button
+              <SubmitButton
                 type="submit"
-                disabled={sendingBroadcast}
+                disabled={sendingBroadcast || (broadcastChannels.email && !campaignReady)}
                 className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-5 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60"
               >
                 <Send className="h-3.5 w-3.5" />
                 {sendingBroadcast ? 'Sending Broadcast...' : 'Send Broadcast Now'}
-              </button>
+              </SubmitButton>
             </div>
-          </form>
+          </AsyncForm>
 
           {/* Broadcast History */}
           <div className="lg:col-span-2 rounded-lg border border-white/10 bg-[#151515] p-5 space-y-4">
@@ -672,6 +675,8 @@ export const NotificationsPage: React.FC = () => {
                       </div>
                     )}
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[#737373]">
+                      <span>{b.state} {b.error_message}</span>
+                      {b.state && <span>{b.delivered_count || 0} delivered / {b.opened_count || 0} opened / {b.clicked_count || 0} clicked</span>}
                       <span className="uppercase text-white/80">{b.channels.join(', ')}</span>
                       <span>·</span>
                       <span className="text-emerald-400">{b.sent_count} sent</span>
@@ -717,6 +722,10 @@ export const NotificationsPage: React.FC = () => {
               className="rounded-md border border-white/10 bg-[#151515] px-3 py-2 text-xs text-white"
             >
               <option value="all">All Statuses</option>
+              <option value="queued">Queued</option>
+              <option value="unconfirmed">Awaiting confirmation</option>
+              <option value="read">Read</option>
+              <option value="skipped">Skipped</option>
               <option value="sent">Sent</option>
               <option value="delivered">Delivered</option>
               <option value="failed">Failed</option>
@@ -852,14 +861,14 @@ export const NotificationsPage: React.FC = () => {
               </div>
 
               <div className="flex justify-end">
-                <button
+                <AsyncButton
                   type="button"
-                  onClick={() => void saveTemplate(tpl)}
+                  action={() => saveTemplate(tpl)}
                   className="inline-flex items-center gap-1.5 rounded bg-[#EF1717] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#d11313]"
                 >
                   <Save className="h-3.5 w-3.5" />
                   Save Template
-                </button>
+                </AsyncButton>
               </div>
             </div>
           ))}

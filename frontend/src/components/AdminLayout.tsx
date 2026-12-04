@@ -1,3 +1,5 @@
+import titanxlogoImage from '../assets/images/titanx_logo_1795517847867.jpg';
+import { AsyncButton } from './AsyncAction';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -61,11 +63,10 @@ export const AdminLayout: React.FC = () => {
 
   const loadNotificationsSummary = async () => {
     try {
-      const data = await apiFetch<{ notifications: NotificationRecord[] }>(
-        '/api/admin/notifications?channel=in_app',
+      const data = await apiFetch<{ notifications: NotificationRecord[]; count: number }>(
+        '/api/admin/notifications/summary',
       );
-      const unread = data.notifications.filter((n) => n.status === 'unread');
-      setUnreadCount(unread.length);
+      setUnreadCount(data.count);
       setRecentAlerts(data.notifications.slice(0, 6));
     } catch {
       // Ignore transient errors
@@ -85,15 +86,16 @@ export const AdminLayout: React.FC = () => {
       setSearchResults(null);
       return;
     }
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       void apiFetch<{
         members: Array<{ id: string; member_id: string; full_name: string; mobile: string }>;
         payments: Array<{ id: string; receipt_number: string; amount: number; full_name: string; member_id: string }>;
-      }>(`/api/admin/search?q=${encodeURIComponent(searchQuery.trim())}`)
+      }>(`/api/admin/search?q=${encodeURIComponent(searchQuery.trim())}`, { signal: controller.signal })
         .then(setSearchResults)
-        .catch(() => setSearchResults(null));
+        .catch(() => { if (!controller.signal.aborted) setSearchResults(null); });
     }, 220);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [searchQuery]);
 
   useEffect(() => {
@@ -142,7 +144,7 @@ export const AdminLayout: React.FC = () => {
         <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
           <Link to="/admin" className="flex items-center gap-3">
             <img
-              src="/src/assets/images/titanx_logo_1795517847867.jpg"
+              src={titanxlogoImage}
               alt="TITAN X Logo"
               className="h-9 w-9 rounded object-cover border border-white/15"
               referrerPolicy="no-referrer"
@@ -306,13 +308,13 @@ export const AdminLayout: React.FC = () => {
                   <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
                     <span className="text-sm font-semibold text-white">Notifications</span>
                     {unreadCount > 0 && (
-                      <button
+                      <AsyncButton
                         type="button"
-                        onClick={() => void handleMarkAllRead()}
+                        action={() => handleMarkAllRead()}
                         className="text-xs font-medium text-[#EF1717] hover:underline"
                       >
                         Mark all read
-                      </button>
+                      </AsyncButton>
                     )}
                   </div>
                   <div className="max-h-72 divide-y divide-white/10 overflow-y-auto">
@@ -355,14 +357,14 @@ export const AdminLayout: React.FC = () => {
               <div className="text-[11px] text-[#A0A0A0] capitalize">{user?.role}</div>
             </div>
 
-            <button
+            <AsyncButton
               type="button"
-              onClick={() => void handleLogout()}
+              action={() => handleLogout()}
               className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#151515] px-3 py-2 text-xs font-medium text-[#A0A0A0] transition-colors hover:border-[#EF1717]/60 hover:text-white whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Logout</span>
-            </button>
+            </AsyncButton>
           </div>
         </header>
 

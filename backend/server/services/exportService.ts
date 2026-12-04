@@ -766,7 +766,8 @@ export async function generateCustomExcelBuffer(params: {
 
 export function generateCsvString(dataset: ExportDataset): string {
   const escapeCsv = (val: string | number) => {
-    const str = String(val ?? '');
+    const value = String(val ?? '');
+    const str = typeof val === 'string' && /^[\s]*[=+@-]/.test(value) ? "'" + value : value;
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }

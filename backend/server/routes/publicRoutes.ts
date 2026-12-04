@@ -1,10 +1,11 @@
+import { route, mutation } from '../services/http.ts';
 import { Router } from 'express';
 import { isMongoConnected } from '../db/mongo.ts';
 import {
   ContactInquiryModel,
   GymSettingsModel,
   MembershipPlanModel,
-  NotificationModel,
+  BroadcastModel,
 } from '../models/index.ts';
 import { createInAppAlert } from '../services/messagingService.ts';
 
@@ -22,7 +23,7 @@ const FALLBACK_SETTINGS = {
   timezone: 'Asia/Kolkata',
 };
 
-publicRouter.get('/info', async (_req, res) => {
+publicRouter.get('/info', route(async (_req, res) => {
   if (!isMongoConnected()) {
     res.json({ settings: FALLBACK_SETTINGS, plans: [] });
     return;
@@ -48,10 +49,11 @@ publicRouter.get('/info', async (_req, res) => {
     is_active: p.is_active,
   }));
 
+  res.set('Cache-Control', 'public, max-age=60');
   res.json({ settings: settings || FALLBACK_SETTINGS, plans });
-});
+}));
 
-publicRouter.post('/contact', async (req, res) => {
+publicRouter.post('/contact', mutation(async (req, res) => {
   if (!isMongoConnected()) {
     res.status(503).json({
       error: 'Database is not connected yet. Please configure MONGODB_URI or call +91 9217258251.',
@@ -101,62 +103,11 @@ publicRouter.post('/contact', async (req, res) => {
   );
 
   res.status(201).json({ ok: true, message: 'Thank you. Our team at TITAN X will contact you shortly.' });
-});
+}));
 
-// Meta WhatsApp Cloud API Webhook verification & delivery status tracking
-publicRouter.get('/webhooks/whatsapp', (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
-  const expected = process.env.WHATSAPP_VERIFY_TOKEN?.trim();
-
-  if (mode === 'subscribe' && expected && token === expected) {
-    res.status(200).send(String(challenge || ''));
-    return;
-  }
-  res.sendStatus(403);
-});
-
-publicRouter.post('/webhooks/whatsapp', async (req, res) => {
-  try {
-    if (isMongoConnected()) {
-      const body = req.body as {
-        entry?: Array<{
-          changes?: Array<{
-            value?: {
-              statuses?: Array<{
-                id?: string;
-                status?: string;
-                errors?: Array<{ message?: string; title?: string }>;
-              }>;
-            };
-          }>;
-        }>;
-      };
-
-      for (const entry of body?.entry || []) {
-        for (const change of entry?.changes || []) {
-          for (const st of change?.value?.statuses || []) {
-            if (!st.id || !st.status) continue;
-            const mappedStatus = ['sent', 'delivered', 'read', 'failed'].includes(st.status)
-              ? st.status
-              : 'sent';
-            const errMsg = st.errors?.[0]?.message || st.errors?.[0]?.title || null;
-            await NotificationModel.updateOne(
-              { external_message_id: String(st.id) },
-              {
-                $set: {
-                  status: mappedStatus,
-                  ...(errMsg ? { error_message: errMsg } : {}),
-                },
-              },
-            );
-          }
-        }
-      }
-    }
-  } catch {
-    // Acknowledge webhook safely
-  }
-  res.sendStatus(200);
-});
+publicRouter.get('/attachments/:token', route(async (req, res) => {
+  if (!/^[a-f0-9]{64}$/.test(req.params.token)) { res.sendStatus(404); return; }
+  const asset = await BroadcastModel.findOne({ attachment_token: req.params.token }).select('+attachment_data attachment_name');
+  if (!asset?.attachment_data) { res.sendStatus(404); return; }
+  res.attachment(asset.attachment_name).type('application/octet-stream').send(asset.attachment_data);
+}));

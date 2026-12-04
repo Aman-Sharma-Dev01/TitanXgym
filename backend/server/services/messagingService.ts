@@ -1,10 +1,11 @@
 import nodemailer from 'nodemailer';
+import { randomUUID } from 'node:crypto';
 import { Resend } from 'resend';
 import { isMongoConnected } from '../db/mongo.ts';
 import { GymSettingsModel, NotificationModel } from '../models/index.ts';
 import { formatReadableDate } from '../utils/time.ts';
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -49,11 +50,6 @@ export function normalizeIndianPhone(mobile: string): string {
   return digits;
 }
 
-export function buildWhatsAppChatLink(mobile: string, message: string): string {
-  const phone = normalizeIndianPhone(mobile);
-  return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
-}
-
 export async function getWhatsAppConfigStatus(): Promise<{
   configured: boolean;
   apiVersion: string;
@@ -80,7 +76,7 @@ export async function getWhatsAppConfigStatus(): Promise<{
     val.length > 4 ? `${'•'.repeat(Math.max(4, val.length - 4))}${val.slice(-4)}` : val ? '••••' : null;
 
   return {
-    configured: Boolean(phoneNumberId && accessToken),
+    configured: Boolean(phoneNumberId && accessToken && wabaId),
     apiVersion,
     phoneNumberIdMasked: mask(phoneNumberId),
     wabaIdMasked: mask(wabaId),
@@ -135,214 +131,27 @@ export async function getEmailConfigStatus(): Promise<{
   };
 }
 
-export async function sendWhatsAppMessage(params: {
-  memberDbId?: string | null;
+export interface WhatsAppJob {
+  memberDbId: string;
   subscriptionId?: string | null;
   mobile: string;
   optIn: boolean;
   messageBody: string;
   metaTemplateName?: string | null;
-  templateParams?: string[];
-  attachment?: {
-    filename: string;
-    content: Buffer;
-    contentType?: string;
-    caption?: string;
-  };
+  templateParams: string[];
   type: string;
   title: string;
-  dedupeKey?: string;
-}): Promise<{ ok: boolean; status: string; messageId?: string; error?: string }> {
-  if (!params.optIn) {
-    const err = 'Member has opted out of WhatsApp notifications';
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'whatsapp',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.messageBody,
-      status: 'failed',
-      errorMessage: err,
-      dedupeKey: params.dedupeKey,
-    });
-    return { ok: false, status: 'failed', error: err };
-  }
+  dedupeKey: string;
+}
 
-  const settings = isMongoConnected()
-    ? ((await GymSettingsModel.findOne({ singleton_key: 'default' }).lean()) as
-        | { whatsapp_api_version?: string; whatsapp_phone_number_id?: string | null }
-        | null)
-    : null;
+export const utilityEvents = new Set([
+  'expiry_7d', 'expiry_3d', 'expiry_1d', 'expiry_0d',
+  'renewal_confirmation', 'payment_receipt', 'emergency_closure',
+]);
 
-  const phoneNumberId =
-    process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || settings?.whatsapp_phone_number_id?.trim() || '';
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim() || '';
-  const apiVersion =
-    process.env.WHATSAPP_API_VERSION?.trim() || settings?.whatsapp_api_version || 'v21.0';
-
-  if (!phoneNumberId || !accessToken) {
-    const err = 'WhatsApp integration not configured';
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'whatsapp',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.messageBody,
-      status: 'failed',
-      errorMessage: err,
-      dedupeKey: params.dedupeKey,
-    });
-    return { ok: false, status: 'failed', error: err };
-  }
-
-  const toPhone = normalizeIndianPhone(params.mobile);
-  const endpoint = `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}/messages`;
-
-  let uploadedMediaId: string | null = null;
-  if (params.attachment) {
-    try {
-      const mediaForm = new FormData();
-      mediaForm.append('messaging_product', 'whatsapp');
-      const mimeType = params.attachment.contentType || 'application/pdf';
-      mediaForm.append('type', mimeType);
-      mediaForm.append(
-        'file',
-        new Blob([new Uint8Array(params.attachment.content)], { type: mimeType }),
-        params.attachment.filename,
-      );
-
-      const mediaResp = await fetch(
-        `https://graph.facebook.com/${apiVersion}/${encodeURIComponent(phoneNumberId)}/media`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` },
-          body: mediaForm,
-        },
-      );
-      if (mediaResp.ok) {
-        const mediaJson = (await mediaResp.json().catch(() => ({}))) as { id?: string };
-        uploadedMediaId = mediaJson.id || null;
-      }
-    } catch {
-      uploadedMediaId = null;
-    }
-  }
-
-  const isImageAttachment = Boolean(params.attachment?.contentType?.startsWith('image/'));
-  const payload = uploadedMediaId && params.attachment
-    ? isImageAttachment
-      ? {
-          messaging_product: 'whatsapp',
-          to: toPhone,
-          type: 'image',
-          image: {
-            id: uploadedMediaId,
-            caption: params.attachment.caption || params.messageBody,
-          },
-        }
-      : {
-          messaging_product: 'whatsapp',
-          to: toPhone,
-          type: 'document',
-          document: {
-            id: uploadedMediaId,
-            filename: params.attachment.filename,
-            caption: params.attachment.caption || params.messageBody,
-          },
-        }
-    : params.metaTemplateName
-      ? {
-          messaging_product: 'whatsapp',
-          to: toPhone,
-          type: 'template',
-          template: {
-            name: params.metaTemplateName,
-            language: { code: 'en' },
-            components: params.templateParams?.length
-              ? [
-                  {
-                    type: 'body',
-                    parameters: params.templateParams.map((p) => ({ type: 'text', text: p })),
-                  },
-                ]
-              : undefined,
-          },
-        }
-      : {
-          messaging_product: 'whatsapp',
-          to: toPhone,
-          type: 'text',
-          text: { body: params.messageBody },
-        };
-
-  try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      messages?: { id?: string }[];
-      error?: { message?: string };
-    };
-
-    if (!resp.ok) {
-      const errMsg = data?.error?.message || `Meta Cloud API HTTP ${resp.status}`;
-      await recordNotificationLog({
-        type: params.type,
-        channel: 'whatsapp',
-        memberDbId: params.memberDbId,
-        subscriptionId: params.subscriptionId,
-        title: params.title,
-        message: params.messageBody,
-        status: 'failed',
-        errorMessage: errMsg,
-        dedupeKey: params.dedupeKey,
-      });
-      await createInAppAlert(
-        'whatsapp_failed',
-        'WhatsApp Reminder Failed',
-        `${params.title}: ${errMsg}`,
-        params.memberDbId,
-        params.subscriptionId,
-      );
-      return { ok: false, status: 'failed', error: errMsg };
-    }
-
-    const msgId = data?.messages?.[0]?.id || undefined;
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'whatsapp',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.messageBody,
-      status: 'sent',
-      externalMessageId: msgId,
-      dedupeKey: params.dedupeKey,
-    });
-    return { ok: true, status: 'sent', messageId: msgId };
-  } catch (error) {
-    const errMsg = error instanceof Error ? error.message : 'Network error calling WhatsApp Cloud API';
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'whatsapp',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.messageBody,
-      status: 'failed',
-      errorMessage: errMsg,
-      dedupeKey: params.dedupeKey,
-    });
-    return { ok: false, status: 'failed', error: errMsg };
-  }
+export async function sendWhatsAppMessage(params: WhatsAppJob) {
+  if (!params.optIn || !utilityEvents.has(params.type)) return { ok: false, status: 'skipped' };
+  return enqueue('whatsapp', params, params.messageBody);
 }
 
 function formatFromHeader(fromName: string, fromAddress: string): string {
@@ -359,7 +168,8 @@ export interface EmailAttachment {
   contentType?: string;
 }
 
-export async function sendEmailMessage(params: {
+export interface EmailJob {
+  notificationId?: string;
   memberDbId?: string | null;
   subscriptionId?: string | null;
   toEmail: string | null | undefined;
@@ -369,7 +179,34 @@ export async function sendEmailMessage(params: {
   type: string;
   title: string;
   dedupeKey?: string;
-}): Promise<{ ok: boolean; status: string; messageId?: string; error?: string }> {
+}
+
+async function enqueue(channel: 'email' | 'whatsapp', params: WhatsAppJob | EmailJob, message: string) {
+  const key = params.dedupeKey || randomUUID();
+  const payload = { ...params, ...('attachments' in params ? {
+    attachments: params.attachments?.map(a => ({ ...a, content: a.content.toString('base64') })),
+  } : {}) };
+  await NotificationModel.updateOne({ dedupe_key: key }, { $setOnInsert: {
+    channel, type: params.type, title: params.title, member_db_id: params.memberDbId,
+    subscription_id: params.subscriptionId, message, payload, status: 'queued', due_at: new Date(),
+  } }, { upsert: true });
+  return { ok: true, status: 'queued' };
+}
+
+export async function sendEmailMessage(params: EmailJob) {
+  if (params.dedupeKey && params.toEmail) return enqueue('email', params, params.bodyText);
+  const result = await deliverEmail(params);
+  await recordNotificationLog({
+    type: params.type, channel: 'email', memberDbId: params.memberDbId, title: params.title,
+    message: params.type === 'password_reset' ? 'Password reset requested' : params.bodyText,
+    status: result.status, errorMessage: result.error, externalMessageId: result.messageId,
+  });
+  return result;
+}
+
+export async function deliverEmail(params: EmailJob): Promise<{
+  ok: boolean; status: string; messageId?: string; error?: string; retryAfter?: number; ambiguous?: boolean;
+}> {
   if (!params.toEmail || !params.toEmail.trim()) {
     return { ok: false, status: 'skipped', error: 'Member email address not provided' };
   }
@@ -377,17 +214,6 @@ export async function sendEmailMessage(params: {
   const config = await getEmailConfigStatus();
   if (!config.configured || !config.fromAddress) {
     const err = 'Email integration not configured';
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'email',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.bodyText,
-      status: 'failed',
-      errorMessage: err,
-      dedupeKey: params.dedupeKey,
-    });
     return { ok: false, status: 'failed', error: err };
   }
 
@@ -411,12 +237,13 @@ export async function sendEmailMessage(params: {
 
     if (config.provider === 'resend') {
       const resend = new Resend(process.env.RESEND_API_KEY!.trim());
-      const { data, error } = await resend.emails.send({
+      const { data, error, headers } = await resend.emails.send({
         from: fromHeader,
         to: [params.toEmail.trim()],
         subject: params.subject,
         text: params.bodyText,
         html: htmlBody,
+        ...(params.notificationId ? { tags: [{ name: "notification_id", value: params.notificationId }] } : {}),
         ...(params.attachments?.length
           ? {
               attachments: params.attachments.map((att) => ({
@@ -425,9 +252,20 @@ export async function sendEmailMessage(params: {
               })),
             }
           : {}),
-      });
+      }, { signal: AbortSignal.timeout(15000), ...(params.dedupeKey ? { idempotencyKey: params.dedupeKey } : {}) });
       if (error) {
-        throw new Error(error.message);
+        const code = error.statusCode || 0;
+        let retryAfter: number | undefined;
+        if (['daily_quota_exceeded','monthly_quota_exceeded'].includes(error.name)) {
+          const quota = await resend.usage.get({ signal: AbortSignal.timeout(10000) });
+          const period = error.name === 'daily_quota_exceeded' ? 'daily' : 'monthly';
+          const reset = quota.data?.emails[period].resets_at;
+          retryAfter = reset ? Math.max(60, Math.ceil((Date.parse(reset) - Date.now()) / 1000)) : 86400;
+        } else if (code === 429 || code >= 500 || !code) {
+          retryAfter = Number(headers?.['retry-after']) || 60;
+        }
+        return { ok: false, status: 'failed', error: error.message, ambiguous: !code, retryAfter };
+
       }
       externalMessageId = data?.id;
     } else {
@@ -472,39 +310,10 @@ export async function sendEmailMessage(params: {
       externalMessageId = info.messageId;
     }
 
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'email',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.bodyText,
-      status: 'sent',
-      externalMessageId,
-      dedupeKey: params.dedupeKey,
-    });
     return { ok: true, status: 'sent', messageId: externalMessageId };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : 'Email delivery error';
-    await recordNotificationLog({
-      type: params.type,
-      channel: 'email',
-      memberDbId: params.memberDbId,
-      subscriptionId: params.subscriptionId,
-      title: params.title,
-      message: params.bodyText,
-      status: 'failed',
-      errorMessage: errMsg,
-      dedupeKey: params.dedupeKey,
-    });
-    await createInAppAlert(
-      'email_failed',
-      'Email Reminder Failed',
-      `${params.title}: ${errMsg}`,
-      params.memberDbId,
-      params.subscriptionId,
-    );
-    return { ok: false, status: 'failed', error: errMsg };
+    return { ok: false, status: 'failed', error: errMsg, ambiguous: true, retryAfter: config.provider === 'resend' ? 60 : undefined };
   }
 }
 
@@ -522,25 +331,6 @@ export async function recordNotificationLog(entry: {
 }): Promise<void> {
   if (!isMongoConnected()) return;
   const sentAt = entry.status === 'sent' ? new Date() : null;
-
-  if (entry.dedupeKey) {
-    const existing = await NotificationModel.findOne({ dedupe_key: entry.dedupeKey }).lean();
-    if (existing) {
-      await NotificationModel.updateOne(
-        { dedupe_key: entry.dedupeKey },
-        {
-          $set: {
-            status: entry.status,
-            error_message: entry.errorMessage ?? null,
-            ...(entry.externalMessageId ? { external_message_id: entry.externalMessageId } : {}),
-            ...(sentAt ? { sent_at: sentAt } : {}),
-          },
-          $inc: { retry_count: 1 },
-        },
-      );
-      return;
-    }
-  }
 
   await NotificationModel.create({
     type: entry.type,
@@ -566,11 +356,7 @@ export async function createInAppAlert(
   dedupeKey?: string,
 ): Promise<void> {
   if (!isMongoConnected()) return;
-  if (dedupeKey) {
-    const exists = await NotificationModel.findOne({ dedupe_key: dedupeKey }).lean();
-    if (exists) return;
-  }
-  await NotificationModel.create({
+  const doc = {
     type,
     channel: 'in_app',
     member_db_id: memberDbId || null,
@@ -579,5 +365,10 @@ export async function createInAppAlert(
     message,
     status: 'unread',
     dedupe_key: dedupeKey || undefined,
-  });
+  };
+  if (dedupeKey) {
+    await NotificationModel.updateOne({ dedupe_key: dedupeKey }, { $setOnInsert: doc }, { upsert: true });
+  } else {
+    await NotificationModel.create(doc);
+  }
 }

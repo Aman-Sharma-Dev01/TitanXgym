@@ -47,3 +47,18 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #ef1717;
 }
+
+button[aria-busy="true"] { cursor: wait; opacity: .7; }
+button[aria-busy="true"]::before {
+  content: '';
+  display: inline-block;
+  width: .9em;
+  height: .9em;
+  margin-inline-end: .35em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: action-spin .8s linear infinite;
+}
+@keyframes action-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { button[aria-busy="true"]::before { animation: none; } }

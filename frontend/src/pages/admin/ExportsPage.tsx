@@ -1,6 +1,7 @@
+import { AsyncButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, Search } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { apiDownload, apiFetch } from '../../lib/api';
 
 const REPORT_TYPES = [
   { key: 'all_members', label: 'All Members' },
@@ -27,7 +28,11 @@ export const ExportsPage: React.FC = () => {
     previewRows: Array<Record<string, string | number>>;
   } | null>(null);
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadPreview = useCallback(async () => {
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const params = new URLSearchParams({ type: reportType });
@@ -41,9 +46,12 @@ export const ExportsPage: React.FC = () => {
         totalRows: number;
         previewRows: Array<Record<string, string | number>>;
       }>(`/api/admin/exports/preview?${params.toString()}`);
+      if (generation !== requestGeneration.current) return;
       setPreview(res);
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   }, [reportType, startDate, endDate, search]);
 
@@ -60,6 +68,12 @@ export const ExportsPage: React.FC = () => {
     return `/api/admin/exports/download?${params.toString()}`;
   };
 
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadPreview} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -73,20 +87,20 @@ export const ExportsPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <a
-            href={buildDownloadUrl('csv')}
+          <AsyncButton
+            action={() => apiDownload(buildDownloadUrl('csv'), 'titanx_export.csv')}
             className="inline-flex items-center gap-2 rounded-md border border-white/15 bg-[#151515] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:border-white/35 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             Export CSV
-          </a>
-          <a
-            href={buildDownloadUrl('xlsx')}
+          </AsyncButton>
+          <AsyncButton
+            action={() => apiDownload(buildDownloadUrl('xlsx'), 'titanx_export.xlsx')}
             className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] whitespace-nowrap"
           >
             <FileSpreadsheet className="h-4 w-4" />
             Download Excel (.xlsx)
-          </a>
+          </AsyncButton>
         </div>
       </div>
 

@@ -1,6 +1,7 @@
+import { AsyncButton, AsyncForm, SubmitButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Mail, MessageCircle, Save, Shield, UserPlus } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, setInMemoryToken } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { GymSettings } from '../../types/gym';
 
@@ -29,7 +30,7 @@ export const SettingsPage: React.FC = () => {
   >([]);
   const [staff, setStaff] = useState<Array<{ id: string; name: string; email: string; role: string }>>([]);
 
-  const [testWaPhone, setTestWaPhone] = useState('');
+  const [closureDate, setClosureDate] = useState('');
   const [testEmailAddr, setTestEmailAddr] = useState('');
   const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '' });
   const [staffForm, setStaffForm] = useState({ name: '', email: '', password: '', role: 'receptionist' });
@@ -56,7 +57,7 @@ export const SettingsPage: React.FC = () => {
   }, [user?.role]);
 
   useEffect(() => {
-    void loadSettings();
+    void loadSettings().catch(err => setToast({ ok: false, msg: err.message }));
   }, [loadSettings]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -75,17 +76,17 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleTestWhatsApp = async (e: React.FormEvent) => {
+  const announceClosure = async (e: React.FormEvent) => {
     e.preventDefault();
     setToast(null);
     try {
-      await apiFetch('/api/admin/integrations/whatsapp/test', {
+      await apiFetch('/api/admin/emergency-closure', {
         method: 'POST',
-        body: JSON.stringify({ mobile: testWaPhone }),
+        body: JSON.stringify({ date: closureDate }),
       });
-      setToast({ ok: true, msg: 'Test WhatsApp message dispatched via Meta Cloud API.' });
+      setToast({ ok: true, msg: 'Emergency closure notices queued for opted-in members.' });
     } catch (err) {
-      setToast({ ok: false, msg: err instanceof Error ? err.message : 'WhatsApp test failed' });
+      setToast({ ok: false, msg: err instanceof Error ? err.message : 'Unable to queue closure notices.' });
     }
   };
 
@@ -107,11 +108,12 @@ export const SettingsPage: React.FC = () => {
     e.preventDefault();
     setToast(null);
     try {
-      const res = await apiFetch<{ message: string }>('/api/auth/change-password', {
+      const res = await apiFetch<{ message: string; token: string }>('/api/auth/change-password', {
         method: 'POST',
         body: JSON.stringify(pwdForm),
       });
       setToast({ ok: true, msg: res.message });
+      setInMemoryToken(res.token);
       setPwdForm({ currentPassword: '', newPassword: '' });
     } catch (err) {
       setToast({ ok: false, msg: err instanceof Error ? err.message : 'Password update failed' });
@@ -134,6 +136,7 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  if (!settings && toast) return <div role="alert" className="text-sm text-red-300">{toast.msg} <AsyncButton action={loadSettings}>Retry</AsyncButton></div>;
   if (!settings) {
     return <div className="p-6 text-sm text-[#A0A0A0]">Loading settings...</div>;
   }
@@ -164,8 +167,8 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* 1. Gym Profile & Scheduler */}
-      <form
-        onSubmit={(e) => void handleSaveSettings(e)}
+      <AsyncForm
+        submit={handleSaveSettings}
         className="rounded-lg border border-white/10 bg-[#151515] p-6 space-y-5"
       >
         <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-white border-b border-white/10 pb-2">
@@ -280,15 +283,15 @@ export const SettingsPage: React.FC = () => {
 
         <div className="flex items-center justify-between pt-2 text-xs text-[#A0A0A0]">
           <span>Currency: {settings.currency} · Timezone: {settings.timezone}</span>
-          <button
+          <SubmitButton
             type="submit"
             className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-5 py-2 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313]"
           >
             <Save className="h-3.5 w-3.5" />
             Save Gym Settings
-          </button>
+          </SubmitButton>
         </div>
-      </form>
+      </AsyncForm>
 
       {/* 2. WhatsApp & Email Integrations */}
       <div className="grid gap-6 lg:grid-cols-2">
@@ -330,22 +333,22 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <form onSubmit={(e) => void handleTestWhatsApp(e)} className="flex gap-2 pt-2">
+{user?.role === 'owner' && (<AsyncForm submit={announceClosure} className="flex gap-2 pt-2">
             <input
-              type="tel"
+              type="date" aria-label="Emergency closure date"
               required
-              value={testWaPhone}
-              onChange={(e) => setTestWaPhone(e.target.value)}
-              placeholder="10-digit test mobile"
+              value={closureDate}
+              onChange={(e) => setClosureDate(e.target.value)}
+
               className="flex-1 rounded border border-white/10 bg-[#080808] px-3 py-2 text-xs text-white"
             />
-            <button
+            <SubmitButton
               type="submit"
               className="rounded bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-[#EF1717]"
             >
-              Send Test
-            </button>
-          </form>
+              Notify emergency closure
+            </SubmitButton>
+          </AsyncForm>)}
         </div>
 
         <div className="rounded-lg border border-white/10 bg-[#151515] p-6 space-y-4">
@@ -382,7 +385,7 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <form onSubmit={(e) => void handleTestEmail(e)} className="flex gap-2 pt-2">
+          <AsyncForm submit={handleTestEmail} className="flex gap-2 pt-2">
             <input
               type="email"
               required
@@ -391,20 +394,20 @@ export const SettingsPage: React.FC = () => {
               placeholder="Recipient test email"
               className="flex-1 rounded border border-white/10 bg-[#080808] px-3 py-2 text-xs text-white"
             />
-            <button
+            <SubmitButton
               type="submit"
               className="rounded bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-[#EF1717]"
             >
               Send Test
-            </button>
-          </form>
+            </SubmitButton>
+          </AsyncForm>
         </div>
       </div>
 
       {/* 3. Password & Role Management */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <form
-          onSubmit={(e) => void handleChangePassword(e)}
+        <AsyncForm
+          submit={handleChangePassword}
           className="rounded-lg border border-white/10 bg-[#151515] p-6 space-y-4"
         >
           <div className="flex items-center gap-2 font-display text-lg font-semibold uppercase text-white border-b border-white/10 pb-2">
@@ -432,13 +435,13 @@ export const SettingsPage: React.FC = () => {
               className="mt-1 w-full rounded border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white"
             />
           </div>
-          <button
+          <SubmitButton
             type="submit"
             className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold uppercase text-white hover:bg-[#d11313]"
           >
             Update Password
-          </button>
-        </form>
+          </SubmitButton>
+        </AsyncForm>
 
         {user?.role === 'owner' && (
           <div className="rounded-lg border border-white/10 bg-[#151515] p-6 space-y-4">
@@ -454,7 +457,7 @@ export const SettingsPage: React.FC = () => {
                 </div>
               ))}
             </div>
-            <form onSubmit={(e) => void handleAddStaff(e)} className="grid gap-2 sm:grid-cols-2 pt-2">
+            <AsyncForm submit={handleAddStaff} className="grid gap-2 sm:grid-cols-2 pt-2">
               <input
                 type="text"
                 required
@@ -480,13 +483,13 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
                 className="rounded border border-white/10 bg-[#080808] px-3 py-2 text-xs text-white"
               />
-              <button
+              <SubmitButton
                 type="submit"
                 className="rounded bg-white/10 px-3 py-2 text-xs font-semibold text-white hover:bg-[#EF1717]"
               >
                 Add Receptionist
-              </button>
-            </form>
+              </SubmitButton>
+            </AsyncForm>
           </div>
         )}
       </div>

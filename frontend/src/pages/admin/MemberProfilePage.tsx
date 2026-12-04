@@ -1,3 +1,4 @@
+import { AsyncForm, AsyncButton, SubmitButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -5,16 +6,13 @@ import {
   CreditCard,
   Edit2,
   Mail,
-  MessageCircle,
   RefreshCw,
-  Send,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   addDurationClient,
   apiFetch,
-  buildWaLink,
   formatDateIN,
   formatINR,
   getTodayISTClient,
@@ -41,7 +39,7 @@ export const MemberProfilePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'subscriptions' | 'payments' | 'notifications'>('subscriptions');
 
-  const [toast, setToast] = useState<{ ok: boolean; msg: string; waLink?: string } | null>(null);
+  const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [renewOpen, setRenewOpen] = useState(false);
   const [payOpen, setPayOpen] = useState(false);
@@ -55,7 +53,8 @@ export const MemberProfilePage: React.FC = () => {
     dob: '',
     address: '',
     emergency_contact: '',
-    whatsapp_opt_in: true,
+    whatsapp_opt_in: false,
+    marketing_email_opt_in: false,
     notes: '',
   });
 
@@ -78,11 +77,15 @@ export const MemberProfilePage: React.FC = () => {
     payment_date: todayIST,
     reference_id: '',
     notes: '',
-    send_receipt: false,
+    send_receipt: true,
   });
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadProfile = useCallback(async () => {
     if (!id) return;
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const [profileRes, plansRes] = await Promise.all([
@@ -94,6 +97,7 @@ export const MemberProfilePage: React.FC = () => {
         }>(`/api/admin/members/${id}`),
         apiFetch<{ plans: MembershipPlan[] }>('/api/admin/plans'),
       ]);
+      if (generation !== requestGeneration.current) return;
       setMember(profileRes.member);
       setSubscriptions(profileRes.subscriptions);
       setPayments(profileRes.payments);
@@ -109,10 +113,13 @@ export const MemberProfilePage: React.FC = () => {
         address: profileRes.member.address || '',
         emergency_contact: profileRes.member.emergency_contact || '',
         whatsapp_opt_in: profileRes.member.whatsapp_opt_in,
+        marketing_email_opt_in: Boolean(profileRes.member.marketing_email_opt_in),
         notes: profileRes.member.notes || '',
       });
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   }, [id]);
 
@@ -150,7 +157,7 @@ export const MemberProfilePage: React.FC = () => {
       payment_date: todayIST,
       reference_id: '',
       notes: '',
-      send_receipt: Boolean(member?.email),
+      send_receipt: true,
     });
     setPayOpen(true);
   };
@@ -217,43 +224,13 @@ export const MemberProfilePage: React.FC = () => {
   };
 
   const handleSendManualReminder = async (
-    channel: 'whatsapp' | 'email',
     reminderType: 'general' | 'due' = 'general',
   ) => {
     if (!member) return;
-    try {
-      const res = await apiFetch<{ ok: boolean; error?: string; waLink?: string }>(
-        '/api/admin/reminders/manual',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            member_db_id: member.id,
-            channel,
-            reminder_type: reminderType,
-          }),
-        },
-      );
-      setToast({
-        ok: res.ok,
-        msg: res.ok
-          ? `${channel === 'whatsapp' ? 'WhatsApp' : 'Email'} ${
-              reminderType === 'due' ? 'due reminder' : 'reminder'
-            } sent.`
-          : res.error || 'Delivery failed.',
-        waLink: res.waLink,
-      });
-      await loadProfile();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Reminder failed';
-      setToast({
-        ok: false,
-        msg,
-        waLink:
-          channel === 'whatsapp'
-            ? buildWaLink(member.mobile, `Hello ${member.full_name}, reminder from TITAN X Gym Faridabad.`)
-            : undefined,
-      });
-    }
+    await apiFetch('/api/admin/reminders/manual', { method: 'POST',
+      body: JSON.stringify({ member_db_id: member.id, channel: 'email', reminder_type: reminderType }) });
+    setToast({ ok: true, msg: 'Email reminder queued.' });
+    await loadProfile();
   };
 
   const handleDelete = async () => {
@@ -261,6 +238,12 @@ export const MemberProfilePage: React.FC = () => {
     await apiFetch(`/api/admin/members/${member.id}`, { method: 'DELETE' });
     navigate('/admin/members');
   };
+
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadProfile} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
 
   if (loading || !member) {
     return (
@@ -338,17 +321,6 @@ export const MemberProfilePage: React.FC = () => {
           }`}
         >
           <span>{toast.msg}</span>
-          {toast.waLink && (
-            <a
-              href={toast.waLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              Open WhatsApp Chat Fallback
-            </a>
-          )}
         </div>
       )}
 
@@ -431,61 +403,33 @@ export const MemberProfilePage: React.FC = () => {
             Manual Reminders
           </h2>
           <p className="text-xs text-[#A0A0A0]">
-            Dispatch reminders via configured Cloud API / Email or open direct WhatsApp chat.
+            Send a membership reminder by email.
           </p>
           <div className="space-y-2.5 pt-1">
-            <button
+
+            <AsyncButton
               type="button"
-              onClick={() => void handleSendManualReminder('whatsapp')}
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#080808] py-2.5 text-xs font-semibold text-white hover:border-[#EF1717]"
-            >
-              <Send className="h-3.5 w-3.5 text-[#EF1717]" />
-              Send WhatsApp Cloud Reminder
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSendManualReminder('email')}
+              action={() => handleSendManualReminder()}
               disabled={!member.email}
               className="flex w-full items-center justify-center gap-2 rounded-md border border-white/15 bg-[#080808] py-2.5 text-xs font-semibold text-white hover:border-white/35 disabled:opacity-40"
             >
               <Mail className="h-3.5 w-3.5" />
               Send Email Reminder
-            </button>
+            </AsyncButton>
             {currentSub && currentSub.pending_amount > 0 && (
               <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
+                <AsyncButton
                   type="button"
-                  onClick={() => void handleSendManualReminder('email', 'due')}
+                  action={() => handleSendManualReminder('due')}
                   disabled={!member.email}
                   className="flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 py-2 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
                 >
                   <Mail className="h-3 w-3" />
                   Clear Due (Email)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSendManualReminder('whatsapp', 'due')}
-                  className="flex items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 py-2 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
-                >
-                  <Send className="h-3 w-3" />
-                  Clear Due (WA)
-                </button>
+                </AsyncButton>
+
               </div>
             )}
-            <a
-              href={buildWaLink(
-                member.mobile,
-                `Hello ${member.full_name}! Your TITAN X membership${
-                  currentSub ? ` (${currentSub.plan_name}) is valid until ${formatDateIN(currentSub.expiry_date)}` : ''
-                }. Contact 9217258251 for renewals.`,
-              )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex w-full items-center justify-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/10 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              Direct WhatsApp Chat Link
-            </a>
           </div>
         </div>
       </div>
@@ -622,7 +566,7 @@ export const MemberProfilePage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleEditSave(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handleEditSave} className="mt-4 space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs text-[#A0A0A0]">Full Name *</label>
@@ -672,15 +616,24 @@ export const MemberProfilePage: React.FC = () => {
                 />
                 WhatsApp Reminders Opt-In
               </label>
+              <label className="flex items-center gap-2 text-xs text-white pt-1">
+                <input
+                  type="checkbox"
+                  checked={editForm.marketing_email_opt_in}
+                  onChange={(e) => setEditForm({ ...editForm, marketing_email_opt_in: e.target.checked })}
+                  className="accent-[#EF1717]"
+                />
+                Member has opted in to promotional email
+              </label>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setEditOpen(false)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Save Changes
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -697,7 +650,7 @@ export const MemberProfilePage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleRenewSubmit(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handleRenewSubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs text-[#A0A0A0]">Select Plan</label>
                 <select
@@ -814,11 +767,11 @@ export const MemberProfilePage: React.FC = () => {
                 <button type="button" onClick={() => setRenewOpen(false)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Confirm Renewal
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -833,7 +786,7 @@ export const MemberProfilePage: React.FC = () => {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handlePaySubmit(e)} className="mt-4 space-y-3">
+            <AsyncForm submit={handlePaySubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs text-[#A0A0A0]">Amount (INR) *</label>
                 <input
@@ -883,11 +836,11 @@ export const MemberProfilePage: React.FC = () => {
                 <button type="button" onClick={() => setPayOpen(false)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                   Cancel
                 </button>
-                <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                   Save Payment
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -908,13 +861,13 @@ export const MemberProfilePage: React.FC = () => {
               >
                 Cancel
               </button>
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void handleDelete()}
+                action={() => handleDelete()}
                 className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white"
               >
                 Delete
-              </button>
+              </AsyncButton>
             </div>
           </div>
         </div>

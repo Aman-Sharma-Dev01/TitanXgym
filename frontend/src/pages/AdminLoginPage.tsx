@@ -1,3 +1,5 @@
+import titanxlogoImage from '../assets/images/titanx_logo_1795517847867.jpg';
+import { AsyncForm, AsyncButton, SubmitButton } from '../components/AsyncAction';
 import React, { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Database, KeyRound, Lock, Mail, RefreshCw, ShieldCheck, User } from 'lucide-react';
@@ -5,9 +7,10 @@ import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 
 export const AdminLoginPage: React.FC = () => {
-  const { user, loading, needsSetup, mongoStatus, login, setup, refreshAuth } = useAuth();
+  const { user, loading, needsSetup, setupCodeRequired, mongoStatus, login, setup, refreshAuth } = useAuth();
   const navigate = useNavigate();
 
+  const [setupCode, setSetupCode] = useState('');
   const [mode, setMode] = useState<'login' | 'forgot' | 'reset'>('login');
   const [name, setName] = useState('TITAN X Owner');
   const [email, setEmail] = useState('');
@@ -35,7 +38,7 @@ export const AdminLoginPage: React.FC = () => {
     setError(null);
     setSubmitting(true);
     try {
-      await setup(name, email, password);
+      await setup(name, email, password, setupCode);
       navigate('/admin');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Setup failed');
@@ -111,7 +114,7 @@ export const AdminLoginPage: React.FC = () => {
         <div className="rounded-lg border border-white/10 bg-[#151515] p-6 sm:p-8">
           <div className="flex items-center gap-3.5 border-b border-white/10 pb-6">
             <img
-              src="/src/assets/images/titanx_logo_1795517847867.jpg"
+              src={titanxlogoImage}
               alt="TITAN X Logo"
               className="h-12 w-12 rounded object-cover border border-white/15"
               referrerPolicy="no-referrer"
@@ -146,14 +149,14 @@ export const AdminLoginPage: React.FC = () => {
                   {mongoStatus.error}
                 </p>
               )}
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void refreshAuth()}
+                action={() => refreshAuth()}
                 className="inline-flex items-center gap-1.5 rounded border border-amber-400/40 bg-black/30 px-3 py-1.5 text-[11px] font-semibold text-white hover:border-white/50"
               >
                 <RefreshCw className="h-3 w-3" />
                 Retry MongoDB Check
-              </button>
+              </AsyncButton>
             </div>
           )}
 
@@ -170,7 +173,11 @@ export const AdminLoginPage: React.FC = () => {
           )}
 
           {needsSetup ? (
-            <form onSubmit={(e) => void handleSetup(e)} className="mt-6 space-y-4">
+            <AsyncForm submit={handleSetup} className="mt-6 space-y-4">
+              {setupCodeRequired && <label className="block text-xs text-neutral-400">Owner setup code
+                <input required type="password" autoComplete="off" value={setupCode} onChange={e => setSetupCode(e.target.value)}
+                  className="mt-1 w-full rounded border border-white/10 bg-black p-2 text-white" />
+              </label>}
               <div className="rounded-md border border-white/10 bg-[#080808] p-3 text-xs text-[#A0A0A0]">
                 <div className="flex items-center gap-2 font-semibold text-white">
                   <ShieldCheck className="h-4 w-4 text-[#EF1717]" />
@@ -229,16 +236,16 @@ export const AdminLoginPage: React.FC = () => {
                 </div>
               </div>
 
-              <button
+              <SubmitButton
                 type="submit"
                 disabled={submitting}
                 className="w-full rounded-md bg-[#EF1717] py-2.5 text-sm font-semibold uppercase tracking-wider text-white transition-colors hover:bg-[#d11313] disabled:opacity-60"
               >
                 {submitting ? 'Creating Owner Account...' : 'Create Owner Account'}
-              </button>
-            </form>
+              </SubmitButton>
+            </AsyncForm>
           ) : mode === 'login' ? (
-            <form onSubmit={(e) => void handleLogin(e)} className="mt-6 space-y-4">
+            <AsyncForm submit={handleLogin} className="mt-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-[#A0A0A0]">Admin Email</label>
                 <div className="relative mt-1.5">
@@ -282,16 +289,16 @@ export const AdminLoginPage: React.FC = () => {
                 </div>
               </div>
 
-              <button
+              <SubmitButton
                 type="submit"
                 disabled={submitting}
                 className="w-full rounded-md bg-[#EF1717] py-2.5 text-sm font-semibold uppercase tracking-wider text-white transition-colors hover:bg-[#d11313] disabled:opacity-60"
               >
                 {submitting ? 'Signing In...' : 'Sign In'}
-              </button>
-            </form>
+              </SubmitButton>
+            </AsyncForm>
           ) : mode === 'forgot' ? (
-            <form onSubmit={(e) => void handleForgot(e)} className="mt-6 space-y-4">
+            <AsyncForm submit={handleForgot} className="mt-6 space-y-4">
               <p className="text-xs text-[#A0A0A0]">
                 Enter your admin email to receive a 6-digit verification code via the configured
                 email service.
@@ -306,13 +313,13 @@ export const AdminLoginPage: React.FC = () => {
                   className="mt-1.5 w-full rounded-md border border-white/10 bg-[#080808] px-3 py-2.5 text-sm text-white focus:border-[#EF1717] focus:outline-none"
                 />
               </div>
-              <button
+              <SubmitButton
                 type="submit"
                 disabled={submitting}
                 className="w-full rounded-md bg-[#EF1717] py-2.5 text-sm font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60"
               >
                 {submitting ? 'Sending Code...' : 'Send Reset Code'}
-              </button>
+              </SubmitButton>
               <button
                 type="button"
                 onClick={() => setMode('login')}
@@ -320,9 +327,9 @@ export const AdminLoginPage: React.FC = () => {
               >
                 Back to Sign In
               </button>
-            </form>
+            </AsyncForm>
           ) : (
-            <form onSubmit={(e) => void handleReset(e)} className="mt-6 space-y-4">
+            <AsyncForm submit={handleReset} className="mt-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-[#A0A0A0]">6-Digit Code</label>
                 <div className="relative mt-1.5">
@@ -349,13 +356,13 @@ export const AdminLoginPage: React.FC = () => {
                   className="mt-1.5 w-full rounded-md border border-white/10 bg-[#080808] px-3 py-2.5 text-sm text-white focus:border-[#EF1717] focus:outline-none"
                 />
               </div>
-              <button
+              <SubmitButton
                 type="submit"
                 disabled={submitting}
                 className="w-full rounded-md bg-[#EF1717] py-2.5 text-sm font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60"
               >
                 {submitting ? 'Updating...' : 'Reset Password'}
-              </button>
+              </SubmitButton>
               <button
                 type="button"
                 onClick={() => setMode('login')}
@@ -363,7 +370,7 @@ export const AdminLoginPage: React.FC = () => {
               >
                 Cancel
               </button>
-            </form>
+            </AsyncForm>
           )}
         </div>
       </div>

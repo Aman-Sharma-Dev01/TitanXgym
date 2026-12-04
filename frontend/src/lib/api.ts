@@ -8,28 +8,65 @@ function resolveApiUrl(url: string): string {
 }
 
 export function setInMemoryToken(token: string | null): void {
+  sessionGeneration++;
+  retryKeys.clear();
   inMemoryToken = token;
 }
 
-export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
+const pending = new Map<string, Promise<unknown>>();
+const retryKeys = new Map<string, { key: string; expires: number }>();
+let sessionGeneration = 0;
+
+async function request(url: string, options: RequestInit): Promise<Response> {
+  const headers = new Headers(options.headers);
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
+  if (inMemoryToken) headers.set('Authorization', 'Bearer ' + inMemoryToken);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  options.signal?.addEventListener('abort', abort, { once: true });
+  if (options.signal?.aborted) abort();
+  const timer = window.setTimeout(abort, 100000);
+  const generation = sessionGeneration;
+  try {
+    const response = await fetch(resolveApiUrl(url), { ...options, headers, signal: controller.signal, credentials: 'include' });
+    if (response.status === 401 && generation === sessionGeneration && url.startsWith('/api/admin/')) {
+      window.dispatchEvent(new Event('session-expired'));
+    }
+    return response;
+  } catch {
+    throw new Error(navigator.onLine ? 'The server could not be reached. Please retry in a moment.' : 'You are offline. Reconnect and try again.');
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
   }
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+}
+
+export function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  if (options.signal || options.body instanceof FormData) return fetchJson<T>(url, options);
+  const signature = JSON.stringify([sessionGeneration, options.method || 'GET', url, options.body]);
+  const active = pending.get(signature);
+  if (active) return active as Promise<T>;
+  const mutation = options.method && options.method !== 'GET' && !url.startsWith('/api/auth/');
+  const headers = new Headers(options.headers);
+  if (mutation) {
+    for (const [id, entry] of retryKeys) if (entry.expires <= Date.now()) retryKeys.delete(id);
+    const key = retryKeys.get(signature)?.key || crypto.randomUUID();
+    headers.set('Idempotency-Key', key);
+    retryKeys.set(signature, { key, expires: Date.now() + 86400000 });
   }
+  const promise = fetchJson<T>(url, { ...options, headers }, () => retryKeys.delete(signature))
+    .finally(() => pending.delete(signature));
+  pending.set(signature, promise);
+  return promise;
+}
 
-  const res = await fetch(resolveApiUrl(url), {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
-
+async function fetchJson<T>(url: string, options: RequestInit, completed?: () => void): Promise<T> {
+  const res = await request(url, options);
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : await res.text();
 
+  if (res.status < 500 && res.status !== 429) completed?.();
   if (!res.ok) {
     const errMsg =
       typeof data === 'object' && data !== null && 'error' in data
@@ -38,6 +75,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     throw new Error(errMsg);
   }
 
+  if (!contentType.includes('application/json')) throw new Error('The server is starting up. Please retry shortly.');
   return data as T;
 }
 
@@ -46,20 +84,7 @@ export async function apiDownload(
   fallbackFilename: string,
   options: RequestInit = {},
 ): Promise<void> {
-  const headers = new Headers(options.headers || {});
-  headers.set('X-Requested-With', 'XMLHttpRequest');
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (inMemoryToken) {
-    headers.set('Authorization', `Bearer ${inMemoryToken}`);
-  }
-
-  const res = await fetch(resolveApiUrl(url), {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  const res = await request(url, options);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -139,10 +164,4 @@ export function addDurationClient(
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
-}
-
-export function buildWaLink(mobile: string, text?: string): string {
-  const digits = mobile.replace(/\D/g, '');
-  const phone = digits.length === 10 ? `91${digits}` : digits;
-  return text ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/${phone}`;
 }

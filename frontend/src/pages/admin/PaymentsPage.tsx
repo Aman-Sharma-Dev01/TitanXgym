@@ -1,5 +1,5 @@
+import { AsyncButton, AsyncForm, SubmitButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
-import { jsPDF } from 'jspdf';
 import { Download, Plus, Printer, Search, X } from 'lucide-react';
 import { apiFetch, formatDateIN, formatINR, getTodayISTClient } from '../../lib/api';
 import type { PaymentRecord, SubscriptionRecord } from '../../types/gym';
@@ -29,10 +29,14 @@ export const PaymentsPage: React.FC = () => {
     payment_date: todayIST,
     reference_id: '',
     notes: '',
-    send_receipt: false,
+    send_receipt: true,
   });
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadPayments = useCallback(async () => {
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -52,11 +56,14 @@ export const PaymentsPage: React.FC = () => {
           '/api/admin/subscriptions?paymentStatus=pending&history=true',
         ),
       ]);
+      if (generation !== requestGeneration.current) return;
       setPayments(payRes.payments);
       setSummary(payRes.summary);
       setPendingSubs(subRes.subscriptions);
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   }, [search, method, fromDate, toDate, minAmount, maxAmount]);
 
@@ -74,7 +81,7 @@ export const PaymentsPage: React.FC = () => {
       payment_date: todayIST,
       reference_id: '',
       notes: '',
-      send_receipt: false,
+      send_receipt: true,
     });
     setError(null);
     setModalOpen(true);
@@ -99,7 +106,8 @@ export const PaymentsPage: React.FC = () => {
     }
   };
 
-  const downloadReceiptPdf = (p: PaymentRecord) => {
+  const downloadReceiptPdf = async (p: PaymentRecord) => {
+    const { jsPDF } = await import('jspdf');
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const amount = formatINR(p.amount).replace('₹', 'INR ');
@@ -206,6 +214,12 @@ export const PaymentsPage: React.FC = () => {
 
     pdf.save(`${p.receipt_number}.pdf`);
   };
+
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadPayments} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -376,7 +390,7 @@ export const PaymentsPage: React.FC = () => {
                 All current subscriptions are fully paid with zero pending dues.
               </p>
             ) : (
-              <form onSubmit={(e) => void handleRecordPayment(e)} className="mt-4 space-y-3">
+              <AsyncForm submit={handleRecordPayment} className="mt-4 space-y-3">
                 {error && (
                   <div className="rounded border border-[#EF1717]/40 bg-[#EF1717]/10 p-3 text-xs text-[#ff8080]">
                     {error}
@@ -458,11 +472,11 @@ export const PaymentsPage: React.FC = () => {
                   <button type="button" onClick={() => setModalOpen(false)} className="rounded border border-white/15 px-4 py-2 text-xs text-[#A0A0A0]">
                     Cancel
                   </button>
-                  <button type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
+                  <SubmitButton type="submit" className="rounded bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white">
                     Save Payment
-                  </button>
+                  </SubmitButton>
                 </div>
-              </form>
+              </AsyncForm>
             )}
           </div>
         </div>
@@ -516,14 +530,14 @@ export const PaymentsPage: React.FC = () => {
             </div>
 
             <div className="mt-6 flex gap-3">
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => downloadReceiptPdf(receiptTarget)}
+                action={() => downloadReceiptPdf(receiptTarget)}
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-white/15 py-2.5 text-xs font-semibold text-white hover:border-white/35"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download Receipt
-              </button>
+              </AsyncButton>
               <button
                 type="button"
                 onClick={() => window.print()}

@@ -51,6 +51,7 @@ export interface MemberRecord {
   emergency_contact: string | null;
   registration_date: string;
   whatsapp_opt_in: boolean;
+  marketing_email_opt_in?: boolean;
   notes: string | null;
   subscription_id?: string | null;
   plan_id?: string | null;
@@ -76,6 +77,7 @@ export interface SubscriptionRecord {
   email: string | null;
   registration_date: string;
   whatsapp_opt_in: boolean;
+  marketing_email_opt_in?: boolean;
   plan_id: string | null;
   plan_name: string;
   start_date: string;
@@ -181,6 +183,11 @@ export interface DashboardPayload {
 }
 
 export interface BroadcastRecord {
+  state?: string;
+  error_message?: string;
+  delivered_count?: number;
+  opened_count?: number;
+  clicked_count?: number;
   id: string;
   title: string;
   message: string;
@@ -196,11 +203,11 @@ export interface BroadcastRecord {
 }
 
 export interface BroadcastAudienceCounts {
-  all: { total: number; email: number; whatsapp: number };
-  active: { total: number; email: number; whatsapp: number };
-  expiring_soon: { total: number; email: number; whatsapp: number };
-  expired: { total: number; email: number; whatsapp: number };
-  pending_dues: { total: number; email: number; whatsapp: number };
+  all: { total: number; email: number };
+  active: { total: number; email: number };
+  expiring_soon: { total: number; email: number };
+  expired: { total: number; email: number };
+  pending_dues: { total: number; email: number };
 }
 
 export interface AnalyticsReport {

@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import ExcelJS from 'exceljs';
 import {
   generateNextMemberId,
@@ -11,10 +12,7 @@ import {
 } from '../models/index.ts';
 import { addDuration, getTodayIST } from '../utils/time.ts';
 import {
-  getEmailConfigStatus,
-  getWhatsAppConfigStatus,
   sendEmailMessage,
-  sendWhatsAppMessage,
 } from './messagingService.ts';
 import { generatePaymentReceiptPdf } from './receiptService.ts';
 
@@ -205,10 +203,6 @@ export async function parseAndImportMembersExcel(
   const planByName = new Map(plans.map((p) => [p.name.trim().toLowerCase(), p]));
 
   const todayIST = getTodayIST();
-  const [emailStatus, waStatus] = await Promise.all([
-    getEmailConfigStatus(),
-    getWhatsAppConfigStatus(),
-  ]);
   let totalRows = 0;
   let importedCount = 0;
   let skippedCount = 0;
@@ -310,126 +304,105 @@ export async function parseAndImportMembersExcel(
     const address = cellToString(record.address) || null;
     const notes = cellToString(record.notes) || null;
 
-    const memberId = await generateNextMemberId();
-    const createdMember = await MemberModel.create({
-      member_id: memberId,
-      full_name: fullName,
-      mobile: cleanMobile,
-      email,
-      gender,
-      dob,
-      address,
-      registration_date: regDate,
-      whatsapp_opt_in: true,
-      notes,
-    });
-
-    const createdSub = await SubscriptionModel.create({
-      member_db_id: createdMember._id,
-      plan_id: matchedPlan ? matchedPlan._id : null,
-      plan_name: planName,
-      start_date: startDate,
-      expiry_date: expiryDate,
-      total_fee: totalFee,
-      amount_paid: amountPaid,
-      pending_amount: pendingAmount,
-      payment_method: paymentMethod,
-      is_current: true,
-      notes,
-    });
-
-    let receiptNo: string | null = null;
-    if (amountPaid > 0) {
-      receiptNo = await generateReceiptNumber();
-      await PaymentModel.create({
-        member_db_id: createdMember._id,
-        subscription_id: createdSub._id,
-        receipt_number: receiptNo,
-        amount: amountPaid,
-        payment_method: paymentMethod,
-        payment_date: startDate,
-        notes: 'Bulk Excel import payment',
-        created_by: adminEmail || 'admin',
-      });
-    }
-
-    const receiptPdf =
-      receiptNo && amountPaid > 0
-        ? generatePaymentReceiptPdf({
-            receiptNumber: receiptNo,
-            paymentDate: startDate,
-            memberId,
-            memberName: fullName,
-            mobile: cleanMobile,
-            planName,
-            paymentMethod,
-            totalFee,
-            amountPaid,
-            pendingAmount,
-            notes: 'Bulk Excel import payment',
-          })
-        : null;
-
-    if (email && emailStatus.configured) {
-      const welcomeBody = [
-        `Hello ${fullName}!`,
-        '',
-        `Welcome to TITAN X – Faridabad's Home of Strength!`,
-        `Your membership (${memberId}) has been registered.`,
-        '',
-        `Plan: ${planName}`,
-        `Start Date: ${startDate}`,
-        `Expiry Date: ${expiryDate}`,
-        `Total Fee: INR ${totalFee}`,
-        `Amount Paid: INR ${amountPaid}`,
-        receiptNo ? `Receipt #: ${receiptNo}` : null,
-        pendingAmount > 0 ? `Pending Balance: INR ${pendingAmount}` : null,
-        '',
-        `Gym Hours: Mon–Sat 5:00 AM – 11:00 PM · Sun 2:00 PM – 11:00 PM`,
-        `Thank you for training with us!`,
-      ]
-        .filter((line): line is string => line !== null)
-        .join('\n');
-
-      void sendEmailMessage({
-        memberDbId: String(createdMember._id),
-        subscriptionId: String(createdSub._id),
-        toEmail: email,
-        subject: `Welcome to TITAN X – Membership Confirmed (${memberId})`,
-        bodyText: welcomeBody,
-        attachments: receiptPdf
-          ? [{ filename: `${receiptNo}.pdf`, content: receiptPdf, contentType: 'application/pdf' }]
-          : undefined,
-        type: 'welcome',
-        title: `Welcome Email (${memberId})`,
-        dedupeKey: `email:welcome:${String(createdSub._id)}`,
-      });
-    }
-
-    if (waStatus.configured) {
-      const waBody = `Hello ${fullName}!\n\nWelcome to TITAN X! Your membership (${memberId}) is active on ${planName} until ${expiryDate}.${
-        receiptNo ? `\nReceipt #: ${receiptNo} · Paid: INR ${amountPaid}` : ''
-      }\n\nTITAN X – Faridabad's Home of Strength`;
-      void sendWhatsAppMessage({
-        memberDbId: String(createdMember._id),
-        subscriptionId: String(createdSub._id),
+    await mongoose.connection.transaction(async () => {
+      const memberId = await generateNextMemberId();
+      const createdMember = await MemberModel.create({
+        member_id: memberId,
+        full_name: fullName,
         mobile: cleanMobile,
-        optIn: true,
-        messageBody: waBody,
-        attachment: receiptPdf
-          ? {
-              filename: `${receiptNo}.pdf`,
-              content: receiptPdf,
-              contentType: 'application/pdf',
-              caption: waBody,
-            }
-          : undefined,
-        type: 'welcome',
-        title: `Welcome WhatsApp (${memberId})`,
-        dedupeKey: `whatsapp:welcome:${String(createdSub._id)}`,
+        email,
+        gender,
+        dob,
+        address,
+        registration_date: regDate,
+        whatsapp_opt_in: false,
+        notes,
       });
-    }
 
+      const createdSub = await SubscriptionModel.create({
+        member_db_id: createdMember._id,
+        plan_id: matchedPlan ? matchedPlan._id : null,
+        plan_name: planName,
+        start_date: startDate,
+        expiry_date: expiryDate,
+        total_fee: totalFee,
+        amount_paid: amountPaid,
+        pending_amount: pendingAmount,
+        payment_method: paymentMethod,
+        is_current: true,
+        notes,
+      });
+
+      let receiptNo: string | null = null;
+      if (amountPaid > 0) {
+        receiptNo = await generateReceiptNumber();
+        await PaymentModel.create({
+          member_db_id: createdMember._id,
+          subscription_id: createdSub._id,
+          receipt_number: receiptNo,
+          amount: amountPaid,
+          payment_method: paymentMethod,
+          payment_date: startDate,
+          notes: 'Bulk Excel import payment',
+          created_by: adminEmail || 'admin',
+        });
+      }
+
+      const receiptPdf =
+        receiptNo && amountPaid > 0
+          ? generatePaymentReceiptPdf({
+              receiptNumber: receiptNo,
+              paymentDate: startDate,
+              memberId,
+              memberName: fullName,
+              mobile: cleanMobile,
+              planName,
+              paymentMethod,
+              totalFee,
+              amountPaid,
+              pendingAmount,
+              notes: 'Bulk Excel import payment',
+            })
+          : null;
+
+      if (email) {
+        const welcomeBody = [
+          `Hello ${fullName}!`,
+          '',
+          `Welcome to TITAN X – Faridabad's Home of Strength!`,
+          `Your membership (${memberId}) has been registered.`,
+          '',
+          `Plan: ${planName}`,
+          `Start Date: ${startDate}`,
+          `Expiry Date: ${expiryDate}`,
+          `Total Fee: INR ${totalFee}`,
+          `Amount Paid: INR ${amountPaid}`,
+          receiptNo ? `Receipt #: ${receiptNo}` : null,
+          pendingAmount > 0 ? `Pending Balance: INR ${pendingAmount}` : null,
+          '',
+          `Gym Hours: Mon–Sat 5:00 AM – 11:00 PM · Sun 2:00 PM – 11:00 PM`,
+          `Thank you for training with us!`,
+        ]
+          .filter((line): line is string => line !== null)
+          .join('\n');
+
+        await sendEmailMessage({
+          memberDbId: String(createdMember._id),
+          subscriptionId: String(createdSub._id),
+          toEmail: email,
+          subject: `Welcome to TITAN X – Membership Confirmed (${memberId})`,
+          bodyText: welcomeBody,
+          attachments: receiptPdf
+            ? [{ filename: `${receiptNo}.pdf`, content: receiptPdf, contentType: 'application/pdf' }]
+            : undefined,
+          type: 'welcome',
+          title: `Welcome Email (${memberId})`,
+          dedupeKey: `email:welcome:${String(createdSub._id)}`,
+        });
+      }
+
+
+    });
     importedCount += 1;
   }
 

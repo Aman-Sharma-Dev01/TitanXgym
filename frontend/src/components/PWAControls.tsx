@@ -1,3 +1,4 @@
+import { AsyncButton } from './AsyncAction';
 import React, { useState } from 'react';
 import { Download, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
@@ -12,9 +13,9 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'sidebar' }> = (
 
   if (isInstallable) {
     return (
-      <button
+      <AsyncButton
         type="button"
-        onClick={() => void install()}
+        action={() => install()}
         className={
           variant === 'sidebar'
             ? 'flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-white transition-colors hover:border-[#EF1717] hover:bg-[#EF1717]/10 whitespace-nowrap'
@@ -23,7 +24,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'sidebar' }> = (
       >
         <Download className="h-3.5 w-3.5 text-[#EF1717]" />
         Install App
-      </button>
+      </AsyncButton>
     );
   }
 

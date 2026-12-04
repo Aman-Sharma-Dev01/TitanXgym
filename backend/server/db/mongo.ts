@@ -1,16 +1,18 @@
 import mongoose from 'mongoose';
 import {
+  MemberModel, NotificationModel,
   CounterModel,
   DeviceIntegrationModel,
   GymSettingsModel,
   NotificationTemplateModel,
 } from '../models/index.ts';
 
+mongoose.set('transactionAsyncLocalStorage', true);
 let lastConnectionError: string | null = null;
 let seeded = false;
 
 export function isMongoConnected(): boolean {
-  return mongoose.connection.readyState === 1;
+  return mongoose.connection.readyState === 1 && seeded;
 }
 
 export function getMongoStatus(): {
@@ -23,18 +25,24 @@ export function getMongoStatus(): {
     configured: Boolean(process.env.MONGODB_URI?.trim()),
     connected: isMongoConnected(),
     readyState: mongoose.connection.readyState,
-    error: lastConnectionError,
+    error: lastConnectionError ? 'Database connection unavailable.' : null,
   };
 }
 
-export async function connectMongo(): Promise<boolean> {
+let connecting: Promise<boolean> | null = null;
+export function connectMongo(): Promise<boolean> {
+  if (!connecting) connecting = openMongo().finally(() => { connecting = null; });
+  return connecting;
+}
+
+async function openMongo(): Promise<boolean> {
   const uri = process.env.MONGODB_URI?.trim();
   if (!uri) {
     lastConnectionError = 'MONGODB_URI environment variable is not set.';
     return false;
   }
 
-  if (mongoose.connection.readyState === 1) {
+  if (mongoose.connection.readyState === 1 && seeded) {
     return true;
   }
 
@@ -44,22 +52,20 @@ export async function connectMongo(): Promise<boolean> {
     });
     lastConnectionError = null;
     if (!seeded) {
+      await Promise.all([MemberModel.init(), NotificationModel.init()]);
       await seedDefaults();
       seeded = true;
     }
-    console.log('Connected to MongoDB via Mongoose');
     return true;
   } catch (err) {
     lastConnectionError = err instanceof Error ? err.message : 'Failed to connect to MongoDB';
-    console.error('MongoDB connection error:', lastConnectionError);
+    console.error('MongoDB connection or initialization failed.');
     return false;
   }
 }
 
 async function seedDefaults(): Promise<void> {
-  const existingSettings = await GymSettingsModel.findOne({ singleton_key: 'default' }).lean();
-  if (!existingSettings) {
-    await GymSettingsModel.create({
+  await GymSettingsModel.updateOne({ singleton_key: 'default' }, { $setOnInsert: {
       singleton_key: 'default',
       gym_name: 'TITAN X',
       tagline: "Faridabad's Home of Strength",
@@ -72,10 +78,13 @@ async function seedDefaults(): Promise<void> {
       timezone: 'Asia/Kolkata',
       reminder_hour_ist: 9,
       whatsapp_api_version: 'v21.0',
-    });
-  }
+  } }, { upsert: true });
 
   const defaultTemplates = [
+    { template_key: 'emergency_closure', name: 'Emergency gym closure', channel: 'whatsapp', days_offset: null,
+      meta_template_name: 'titanx_emergency_closure', subject: null, body: 'Hello {{member_name}}, the gym will be closed on the specified date.' },
+    { template_key: 'payment_receipt', name: 'Payment confirmation', channel: 'whatsapp', days_offset: null,
+      meta_template_name: 'titanx_payment_receipt', subject: null, body: 'Hello {{member_name}}, received INR {{amount_paid}}. Receipt {{receipt_number}}.' },
     {
       template_key: 'expiry_7d',
       name: '7 Days Before Expiry',

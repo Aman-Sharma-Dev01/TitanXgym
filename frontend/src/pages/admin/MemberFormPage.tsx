@@ -1,3 +1,4 @@
+import { AsyncForm, SubmitButton } from '../../components/AsyncAction';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2 } from 'lucide-react';
@@ -29,7 +30,8 @@ export const MemberFormPage: React.FC = () => {
     amount_paid: '',
     payment_method: 'Cash',
     reference_id: '',
-    whatsapp_opt_in: true,
+    whatsapp_opt_in: false,
+    marketing_email_opt_in: false,
     notes: '',
   });
 
@@ -51,7 +53,7 @@ export const MemberFormPage: React.FC = () => {
           }));
         }
       })
-      .catch(() => undefined);
+      .catch(err => setError(err instanceof Error ? err.message : 'Unable to load plans.'));
   }, [todayIST]);
 
   const handlePlanChange = (planIdStr: string) => {
@@ -139,8 +141,8 @@ export const MemberFormPage: React.FC = () => {
         </div>
       )}
 
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
+      <AsyncForm
+        submit={handleSubmit}
         className="space-y-8 rounded-lg border border-white/10 bg-[#151515] p-6 sm:p-8"
       >
         {error && (
@@ -407,6 +409,15 @@ export const MemberFormPage: React.FC = () => {
                 />
                 Member has opted in to receive WhatsApp membership reminders
               </label>
+              <label className="flex items-center gap-2.5 text-sm text-white">
+                <input
+                  type="checkbox"
+                  checked={form.marketing_email_opt_in}
+                  onChange={(e) => setForm({ ...form, marketing_email_opt_in: e.target.checked })}
+                  className="h-4 w-4 accent-[#EF1717]"
+                />
+                Member has opted in to promotional email
+              </label>
             </div>
           </div>
         </div>
@@ -418,16 +429,16 @@ export const MemberFormPage: React.FC = () => {
           >
             Cancel
           </Link>
-          <button
+          <SubmitButton
             type="submit"
             disabled={submitting}
             className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-6 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60"
           >
             <CheckCircle2 className="h-4 w-4" />
             {submitting ? 'Registering...' : 'Register Member'}
-          </button>
+          </SubmitButton>
         </div>
-      </form>
+      </AsyncForm>
     </div>
   );
 };

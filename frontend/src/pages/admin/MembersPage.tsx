@@ -1,7 +1,8 @@
+import { AsyncButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, Eye, FileSpreadsheet, MessageCircle, Plus, Search, Trash2, Upload, X } from 'lucide-react';
-import { apiDownload, apiFetch, buildWaLink, formatDateIN, formatINR } from '../../lib/api';
+import { Download, Eye, FileSpreadsheet, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { apiDownload, apiFetch, formatDateIN, formatINR } from '../../lib/api';
 import { StatusLabel } from '../../components/StatusBadge';
 import type { MemberRecord } from '../../types/gym';
 
@@ -24,16 +25,23 @@ export const MembersPage: React.FC = () => {
     issues: Array<{ row: number; name: string; mobile: string; status: 'skipped' | 'failed'; reason: string }>;
   } | null>(null);
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadMembers = useCallback(async () => {
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (statusFilter !== 'all') params.set('status', statusFilter);
       const data = await apiFetch<{ members: MemberRecord[] }>(`/api/admin/members?${params.toString()}`);
+      if (generation !== requestGeneration.current) return;
       setMembers(data.members);
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   }, [search, statusFilter]);
 
@@ -91,6 +99,12 @@ export const MembersPage: React.FC = () => {
       e.target.value = '';
     }
   };
+
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadMembers} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -215,18 +229,6 @@ export const MembersPage: React.FC = () => {
                       >
                         <Eye className="h-3.5 w-3.5" />
                       </Link>
-                      <a
-                        href={buildWaLink(
-                          m.mobile,
-                          `Hello ${m.full_name}, this is TITAN X Gym Faridabad.`,
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="rounded border border-white/15 p-1.5 text-emerald-400 hover:border-emerald-500/50"
-                        title="Chat on WhatsApp"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                      </a>
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(m)}
@@ -271,16 +273,15 @@ export const MembersPage: React.FC = () => {
                   your active Membership Plans. Required columns: <span className="text-white">full_name</span>,{' '}
                   <span className="text-white">mobile</span>, and <span className="text-white">plan_name</span>.
                 </p>
-                <button
+                <AsyncButton
                   type="button"
-                  onClick={() =>
-                    void apiDownload('/api/admin/import/template', 'titanx_bulk_import_template.xlsx')
+                  action={() => apiDownload('/api/admin/import/template', 'titanx_bulk_import_template.xlsx')
                   }
                   className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-[#151515] px-3.5 py-2 text-xs font-semibold text-white hover:border-[#EF1717]"
                 >
                   <Download className="h-3.5 w-3.5 text-[#EF1717]" />
                   Download Excel Format (.xlsx)
-                </button>
+                </AsyncButton>
               </div>
 
               <div className="rounded-md border border-white/10 bg-[#0F0F0F] p-4 space-y-2.5">
@@ -368,13 +369,13 @@ export const MembersPage: React.FC = () => {
               >
                 Cancel
               </button>
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void handleDelete()}
+                action={() => handleDelete()}
                 className="rounded-md bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white hover:bg-[#d11313]"
               >
                 Confirm Delete
-              </button>
+              </AsyncButton>
             </div>
           </div>
         </div>

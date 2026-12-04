@@ -1,3 +1,4 @@
+import { AsyncForm, AsyncButton, SubmitButton } from '../../components/AsyncAction';
 import React, { useEffect, useState } from 'react';
 import { Edit2, Plus, Power, Trash2, X } from 'lucide-react';
 import { apiFetch, formatINR } from '../../lib/api';
@@ -20,13 +21,20 @@ export const PlansPage: React.FC = () => {
     is_active: true,
   });
 
+  const [loadError, setLoadError] = useState('');
+  const requestGeneration = React.useRef(0);
   const loadPlans = async () => {
+    const generation = ++requestGeneration.current;
+    setLoadError('');
     setLoading(true);
     try {
       const data = await apiFetch<{ plans: MembershipPlan[] }>('/api/admin/plans');
+      if (generation !== requestGeneration.current) return;
       setPlans(data.plans);
+    } catch (err) {
+      if (generation === requestGeneration.current) setLoadError(err instanceof Error ? err.message : 'Unable to load records.');
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) setLoading(false);
     }
   };
 
@@ -99,6 +107,12 @@ export const PlansPage: React.FC = () => {
     setDeleteTarget(null);
     await loadPlans();
   };
+
+  if (loadError) return (
+    <div role="alert" className="space-y-3 text-sm text-red-300">
+      <p>{loadError}</p><AsyncButton action={loadPlans} className="rounded border px-3 py-2">Retry</AsyncButton>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -180,14 +194,14 @@ export const PlansPage: React.FC = () => {
                   <Edit2 className="h-3.5 w-3.5" />
                   Edit
                 </button>
-                <button
+                <AsyncButton
                   type="button"
-                  onClick={() => void toggleActive(plan)}
+                  action={() => toggleActive(plan)}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-white/15 py-2 text-xs font-medium text-[#A0A0A0] hover:text-white"
                 >
                   <Power className="h-3.5 w-3.5" />
                   {plan.is_active ? 'Deactivate' : 'Activate'}
-                </button>
+                </AsyncButton>
                 <button
                   type="button"
                   onClick={() => setDeleteTarget(plan)}
@@ -219,7 +233,7 @@ export const PlansPage: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSave(e)} className="mt-5 space-y-4">
+            <AsyncForm submit={handleSave} className="mt-5 space-y-4">
               {error && (
                 <div className="rounded border border-[#EF1717]/40 bg-[#EF1717]/10 p-3 text-xs text-[#ff8080]">
                   {error}
@@ -308,14 +322,14 @@ export const PlansPage: React.FC = () => {
                 >
                   Cancel
                 </button>
-                <button
+                <SubmitButton
                   type="submit"
                   className="rounded-md bg-[#EF1717] px-5 py-2 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313]"
                 >
                   Save Plan
-                </button>
+                </SubmitButton>
               </div>
-            </form>
+            </AsyncForm>
           </div>
         </div>
       )}
@@ -339,13 +353,13 @@ export const PlansPage: React.FC = () => {
               >
                 Cancel
               </button>
-              <button
+              <AsyncButton
                 type="button"
-                onClick={() => void confirmDelete()}
+                action={() => confirmDelete()}
                 className="rounded-md bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white hover:bg-[#d11313]"
               >
                 Delete
-              </button>
+              </AsyncButton>
             </div>
           </div>
         </div>

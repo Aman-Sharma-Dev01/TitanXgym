@@ -1,22 +1,22 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminLayout } from './components/AdminLayout';
 import { OfflineIndicator } from './components/PWAControls';
-import { LandingPage } from './pages/LandingPage';
-import { AdminLoginPage } from './pages/AdminLoginPage';
-import { DashboardOverview } from './pages/admin/DashboardOverview';
-import { AnalyticsPage } from './pages/admin/AnalyticsPage';
-import { MembersPage } from './pages/admin/MembersPage';
-import { MemberFormPage } from './pages/admin/MemberFormPage';
-import { MemberProfilePage } from './pages/admin/MemberProfilePage';
-import { PlansPage } from './pages/admin/PlansPage';
-import { SubscriptionsPage } from './pages/admin/SubscriptionsPage';
-import { PaymentsPage } from './pages/admin/PaymentsPage';
-import { NotificationsPage } from './pages/admin/NotificationsPage';
-import { ExportsPage } from './pages/admin/ExportsPage';
-import { RecycleBinPage } from './pages/admin/RecycleBinPage';
-import { SettingsPage } from './pages/admin/SettingsPage';
+const LandingPage = React.lazy(() => import('./pages/LandingPage').then(module => ({ default: module.LandingPage })));
+const AdminLoginPage = React.lazy(() => import('./pages/AdminLoginPage').then(module => ({ default: module.AdminLoginPage })));
+const DashboardOverview = React.lazy(() => import('./pages/admin/DashboardOverview').then(module => ({ default: module.DashboardOverview })));
+const AnalyticsPage = React.lazy(() => import('./pages/admin/AnalyticsPage').then(module => ({ default: module.AnalyticsPage })));
+const MembersPage = React.lazy(() => import('./pages/admin/MembersPage').then(module => ({ default: module.MembersPage })));
+const MemberFormPage = React.lazy(() => import('./pages/admin/MemberFormPage').then(module => ({ default: module.MemberFormPage })));
+const MemberProfilePage = React.lazy(() => import('./pages/admin/MemberProfilePage').then(module => ({ default: module.MemberProfilePage })));
+const PlansPage = React.lazy(() => import('./pages/admin/PlansPage').then(module => ({ default: module.PlansPage })));
+const SubscriptionsPage = React.lazy(() => import('./pages/admin/SubscriptionsPage').then(module => ({ default: module.SubscriptionsPage })));
+const PaymentsPage = React.lazy(() => import('./pages/admin/PaymentsPage').then(module => ({ default: module.PaymentsPage })));
+const NotificationsPage = React.lazy(() => import('./pages/admin/NotificationsPage').then(module => ({ default: module.NotificationsPage })));
+const ExportsPage = React.lazy(() => import('./pages/admin/ExportsPage').then(module => ({ default: module.ExportsPage })));
+const RecycleBinPage = React.lazy(() => import('./pages/admin/RecycleBinPage').then(module => ({ default: module.RecycleBinPage })));
+const SettingsPage = React.lazy(() => import('./pages/admin/SettingsPage').then(module => ({ default: module.SettingsPage })));
 
 const ProtectedAdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -35,11 +35,12 @@ const ProtectedAdminRoute: React.FC<{ children: React.ReactNode }> = ({ children
 
 export default function App() {
   return (
-    <AuthProvider>
       <BrowserRouter>
         <OfflineIndicator />
+        <React.Suspense fallback={<p role="status" className="p-5 text-neutral-400">Loading page...</p>}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
+          <Route element={<AuthProvider><Outlet /></AuthProvider>}>
           <Route path="/admin/login" element={<AdminLoginPage />} />
 
           <Route
@@ -77,9 +78,10 @@ export default function App() {
             <Route path="settings" element={<SettingsPage />} />
           </Route>
 
+          </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </React.Suspense>
       </BrowserRouter>
-    </AuthProvider>
   );
 }

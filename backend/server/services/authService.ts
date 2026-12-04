@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
 import { isMongoConnected } from '../db/mongo.ts';
-import { AdminModel } from '../models/index.ts';
+import { AdminModel, RequestModel } from '../models/index.ts';
 
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -24,6 +24,7 @@ export interface AuthUser {
 
 export interface AuthenticatedRequest extends Request {
   admin?: AuthUser;
+  sessionId?: string;
 }
 
 export function hasEnvAdminConfigured(): boolean {
@@ -42,19 +43,22 @@ export async function needsInitialSetup(): Promise<boolean> {
   return !(await hasClaimedAdmin());
 }
 
-export function signAuthToken(user: AuthUser): string {
+export async function signAuthToken(user: AuthUser): Promise<string> {
+  const row = await AdminModel.findById(user.id).select("session_version").lean();
   return jwt.sign(
-    { sub: user.id, email: user.email, name: user.name, role: user.role },
+    { sub: user.id, email: user.email, name: user.name, role: user.role, version: row?.session_version || 0, jti: crypto.randomUUID() },
     getJwtSecret(),
     { expiresIn: '7d' },
   );
 }
 
-export function verifyAuthToken(token: string): AuthUser | null {
+export function verifyAuthToken(token: string): (AuthUser & { version: number; sessionId: string }) | null {
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as jwt.JwtPayload;
-    if (!decoded || typeof decoded.email !== 'string') return null;
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as jwt.JwtPayload;
+    if (!decoded || typeof decoded.email !== 'string' || !['owner', 'receptionist'].includes(decoded.role)) return null;
     return {
+      version: Number(decoded.version || 0),
+      sessionId: String(decoded.jti || crypto.createHash('sha256').update(token).digest('hex')),
       id: String(decoded.sub || ''),
       name: String(decoded.name || 'Admin'),
       email: decoded.email,
@@ -108,7 +112,7 @@ function extractCookieToken(req: Request): string | null {
   for (const part of raw.split(';')) {
     const [k, ...rest] = part.trim().split('=');
     if (k === AUTH_COOKIE_NAME) {
-      return decodeURIComponent(rest.join('='));
+      try { return decodeURIComponent(rest.join('=')); } catch { return null; }
     }
   }
   return null;
@@ -128,7 +132,7 @@ function isSameOriginMutation(req: Request): boolean {
   }
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   let token: string | null = null;
   let usedCookie = false;
@@ -156,8 +160,16 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
 
-  req.admin = user;
-  next();
+  try {
+    const [row, revoked] = await Promise.all([AdminModel.findById(user.id).select('name role email session_version').lean(),
+      RequestModel.exists({ _id: 'logout:' + user.sessionId })]);
+    if (!row || revoked || Number(row.session_version || 0) !== user.version) {
+      res.status(401).json({ error: 'Your session has expired. Please sign in.' }); return;
+    }
+    req.admin = { id: user.id, name: row.name, email: row.email, role: row.role };
+    req.sessionId = user.sessionId;
+    next();
+  } catch (error) { next(error); }
 }
 
 export function requireRole(role: 'owner' | 'receptionist') {
@@ -199,12 +211,7 @@ export async function verifyAdminLogin(email: string, password: string): Promise
           role: 'owner',
         };
       }
-      return {
-        id: String(existing._id),
-        name: existing.name,
-        email: existing.email,
-        role: existing.role,
-      };
+
     }
   }
 
@@ -226,6 +233,7 @@ export async function claimInitialAdmin(name: string, email: string, password: s
   const normalizedEmail = String(email).trim().toLowerCase();
   const hash = await bcrypt.hash(String(password), 10);
   const created = await AdminModel.create({
+    bootstrap: true,
     name: String(name).trim() || 'TITAN X Owner',
     email: normalizedEmail,
     password_hash: hash,

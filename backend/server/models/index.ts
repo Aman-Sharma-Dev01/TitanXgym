@@ -6,6 +6,8 @@ const adminSchema = new Schema(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     password_hash: { type: String, required: true },
     role: { type: String, enum: ['owner', 'receptionist'], default: 'owner' },
+    bootstrap: { type: Boolean, unique: true, sparse: true },
+    session_version: { type: Number, default: 0 },
     reset_token_hash: { type: String, default: null },
     reset_expires_at: { type: Date, default: null },
   },
@@ -24,12 +26,16 @@ const memberSchema = new Schema(
     photo_url: { type: String, default: null },
     emergency_contact: { type: String, default: null },
     registration_date: { type: String, required: true },
-    whatsapp_opt_in: { type: Boolean, default: true },
+    whatsapp_opt_in: { type: Boolean, default: false },
+    sync_fingerprint: String,
+    marketing_email_opt_in: { type: Boolean, default: false },
     notes: { type: String, default: null },
     deleted_at: { type: Date, default: null, index: true },
   },
   { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
 );
+
+memberSchema.index({ mobile: 1, deleted_at: 1 }, { unique: true, partialFilterExpression: { deleted_at: null } });
 
 const membershipPlanSchema = new Schema(
   {
@@ -94,12 +100,16 @@ const notificationSchema = new Schema(
     error_message: { type: String, default: null },
     dedupe_key: { type: String, default: undefined },
     retry_count: { type: Number, default: 0 },
+    payload: { type: Schema.Types.Mixed, select: false },
+    due_at: { type: Date },
+    attempted_at: Date,
     scheduled_for: { type: String, default: null },
     sent_at: { type: Date, default: null },
   },
   { timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
 );
 notificationSchema.index({ dedupe_key: 1 }, { unique: true, sparse: true });
+notificationSchema.index({ status: 1, due_at: 1 });
 notificationSchema.index({ created_at: -1 });
 
 const notificationTemplateSchema = new Schema(
@@ -129,6 +139,12 @@ const gymSettingsSchema = new Schema(
     maps_url: { type: String, required: true },
     currency: { type: String, default: 'INR' },
     timezone: { type: String, default: 'Asia/Kolkata' },
+    marketing_properties_ready: Boolean,
+    marketing_owner: String,
+    marketing_lease_until: Date,
+    contacts_synced_at: Date,
+    contact_sync_error: String,
+    resend_usage: Schema.Types.Mixed,
     reminder_hour_ist: { type: Number, default: 9 },
     whatsapp_api_version: { type: String, default: 'v21.0' },
     whatsapp_phone_number_id: { type: String, default: null },
@@ -184,8 +200,18 @@ const broadcastSchema = new Schema(
       default: 'all',
     },
     channels: { type: [String], default: ['in_app'] },
+    state: String,
+    error_message: String,
+    provider_id: { type: String, index: true },
+    next_attempt: Date,
+    attachment_token: { type: String, index: true, select: false },
+    attachment_data: { type: Buffer, select: false },
     attachment_name: { type: String, default: null },
     target_count: { type: Number, default: 0 },
+    delivered_count: { type: Number, default: 0 },
+    opened_count: { type: Number, default: 0 },
+    clicked_count: { type: Number, default: 0 },
+    complained_count: { type: Number, default: 0 },
     sent_count: { type: Number, default: 0 },
     failed_count: { type: Number, default: 0 },
     skipped_count: { type: Number, default: 0 },
@@ -224,3 +250,11 @@ export const SchedulerRunModel =
 export const BroadcastModel =
   mongoose.models.Broadcast || mongoose.model('Broadcast', broadcastSchema);
 export const CounterModel = mongoose.models.Counter || mongoose.model('Counter', counterSchema);
+
+const requestSchema = new Schema({
+  _id: String, fingerprint: String, code: Number, result: Schema.Types.Mixed,
+  expires: { type: Date, expires: 0 },
+});
+export const RequestModel = mongoose.models.Request || mongoose.model('Request', requestSchema);
+const deliveryEventSchema = new Schema({ _id: String, broadcast_id: { type: String, index: true }, event: String });
+export const DeliveryEventModel = mongoose.models.DeliveryEvent || mongoose.model('DeliveryEvent', deliveryEventSchema);

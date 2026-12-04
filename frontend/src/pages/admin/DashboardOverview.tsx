@@ -1,3 +1,4 @@
+import { AsyncButton } from '../../components/AsyncAction';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -89,14 +90,14 @@ export const DashboardOverview: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <button
+          <AsyncButton
             type="button"
-            onClick={() => void load()}
+            action={() => load()}
             className="inline-flex items-center gap-2 rounded-md border border-white/15 bg-[#151515] px-3.5 py-2 text-xs font-medium text-white hover:border-white/30 whitespace-nowrap"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
-          </button>
+          </AsyncButton>
           <Link
             to="/admin/members/new"
             className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] whitespace-nowrap"

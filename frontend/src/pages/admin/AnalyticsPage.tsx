@@ -1,3 +1,4 @@
+import { AsyncButton } from '../../components/AsyncAction';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
@@ -248,15 +249,15 @@ export const AnalyticsPage: React.FC = () => {
             <SlidersHorizontal className="h-3.5 w-3.5 text-[#EF1717]" />
             Custom Excel Builder
           </button>
-          <button
+          <AsyncButton
             type="button"
             disabled={downloading || !data}
-            onClick={() => void handleDownloadFullWorkbook()}
+            action={() => handleDownloadFullWorkbook()}
             className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60"
           >
             <FileSpreadsheet className="h-4 w-4" />
             {downloading ? 'Generating Excel...' : 'Export Full Analytics (.xlsx)'}
-          </button>
+          </AsyncButton>
         </div>
       </div>
 
@@ -278,14 +279,14 @@ export const AnalyticsPage: React.FC = () => {
               {p.label}
             </button>
           ))}
-          <button
+          <AsyncButton
             type="button"
-            onClick={() => void loadAnalytics()}
+            action={() => loadAnalytics()}
             className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#080808] px-3 py-1.5 text-xs text-[#A0A0A0] hover:text-white"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
-          </button>
+          </AsyncButton>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -361,15 +362,15 @@ export const AnalyticsPage: React.FC = () => {
                   </label>
                 ))}
               </div>
-              <button
+              <AsyncButton
                 type="button"
                 disabled={downloading || selectedSheets.length === 0}
-                onClick={() => void handleDownloadFullWorkbook(selectedSheets)}
+                action={() => handleDownloadFullWorkbook(selectedSheets)}
                 className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2 text-xs font-semibold text-white hover:bg-[#d11313] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Download Selected Sheets (.xlsx)
-              </button>
+              </AsyncButton>
             </div>
 
             {/* Custom Dataset & Columns Picker */}
@@ -456,15 +457,15 @@ export const AnalyticsPage: React.FC = () => {
                   ))}
                 </div>
               </div>
-              <button
+              <AsyncButton
                 type="button"
                 disabled={downloading || customCols.length === 0}
-                onClick={() => void handleDownloadCustomDataset()}
+                action={() => handleDownloadCustomDataset()}
                 className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-[#EF1717] hover:border-[#EF1717] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
                 Export Custom Excel (.xlsx)
-              </button>
+              </AsyncButton>
             </div>
           </div>
         </div>

@@ -1,3 +1,8 @@
+import titanxtrainingImage from '../assets/images/titanx_training_floor_1795517850032.jpg';
+import titanxstrengthImage from '../assets/images/titanx_strength_training_1795517849794.jpg';
+import titanxheroImage from '../assets/images/titanx_hero_gym_1795517849063.jpg';
+import titanxlogoImage from '../assets/images/titanx_logo_1795517847867.jpg';
+import { AsyncForm, SubmitButton } from '../components/AsyncAction';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -102,7 +107,7 @@ export const LandingPage: React.FC = () => {
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-8">
           <a href="#top" className="flex items-center gap-3 whitespace-nowrap shrink-0">
             <img
-              src="/src/assets/images/titanx_logo_1795517847867.jpg"
+              src={titanxlogoImage}
               alt="TITAN X Logo"
               className="h-9 w-9 rounded object-cover border border-white/15"
               referrerPolicy="no-referrer"
@@ -145,7 +150,7 @@ export const LandingPage: React.FC = () => {
       <section id="top" className="relative overflow-hidden border-b border-white/10">
         <div className="absolute inset-0">
           <img
-            src="/src/assets/images/titanx_hero_gym_1795517849063.jpg"
+            src={titanxheroImage}
             alt="TITAN X Powerbuilding Gym Interior in Faridabad"
             className="h-full w-full object-cover object-center"
             referrerPolicy="no-referrer"
@@ -158,7 +163,7 @@ export const LandingPage: React.FC = () => {
           <div className="max-w-2xl">
             <div className="mb-6 flex items-center gap-4">
               <img
-                src="/src/assets/images/titanx_logo_1795517847867.jpg"
+                src={titanxlogoImage}
                 alt="TITAN X Emblem"
                 className="h-14 w-14 rounded-md object-cover border border-white/20"
                 referrerPolicy="no-referrer"
@@ -243,7 +248,7 @@ export const LandingPage: React.FC = () => {
           <div className="lg:col-span-6">
             <div className="h-full overflow-hidden rounded-lg border border-white/10 bg-[#151515]">
               <img
-                src="/src/assets/images/titanx_strength_training_1795517849794.jpg"
+                loading="lazy" decoding="async" src={titanxstrengthImage}
                 alt="Olympic barbell and calibrated plates on the TITAN X lifting platform"
                 className="h-full w-full object-cover min-h-[300px]"
                 referrerPolicy="no-referrer"
@@ -269,7 +274,7 @@ export const LandingPage: React.FC = () => {
             <div className="lg:col-span-5">
               <div className="h-full overflow-hidden rounded-lg border border-white/10 bg-[#151515]">
                 <img
-                  src="/src/assets/images/titanx_training_floor_1795517850032.jpg"
+                  loading="lazy" decoding="async" src={titanxtrainingImage}
                   alt="TITAN X training floor with dumbbells, benches, and cable stations"
                   className="h-full w-full object-cover min-h-[320px]"
                   referrerPolicy="no-referrer"
@@ -458,8 +463,8 @@ export const LandingPage: React.FC = () => {
           </div>
 
           <div className="lg:col-span-7">
-            <form
-              onSubmit={(e) => void handleSubmit(e)}
+            <AsyncForm
+              submit={handleSubmit}
               className="rounded-lg border border-white/10 bg-[#151515] p-6 sm:p-8"
             >
               <h3 className="font-display text-2xl font-bold uppercase tracking-wide text-white">
@@ -542,15 +547,15 @@ export const LandingPage: React.FC = () => {
                 </div>
               )}
 
-              <button
+              <SubmitButton
                 type="submit"
                 disabled={submitting}
                 className="mt-6 inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-6 py-3 text-sm font-semibold uppercase tracking-wider text-white transition-colors hover:bg-[#d11313] disabled:opacity-60"
               >
                 <Send className="h-4 w-4" />
                 {submitting ? 'Sending...' : 'Send Inquiry'}
-              </button>
-            </form>
+              </SubmitButton>
+            </AsyncForm>
           </div>
         </div>
       </section>
@@ -562,7 +567,7 @@ export const LandingPage: React.FC = () => {
             <div>
               <div className="flex items-center gap-3">
                 <img
-                  src="/src/assets/images/titanx_logo_1795517847867.jpg"
+                  src={titanxlogoImage}
                   alt="TITAN X"
                   className="h-9 w-9 rounded object-cover border border-white/15"
                   referrerPolicy="no-referrer"
