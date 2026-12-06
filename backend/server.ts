@@ -18,11 +18,18 @@ export function createApp() {
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cache-Control', 'no-store');
     const origin = req.headers.origin;
+    const productionOrigins = [
+      'https://titanxfbd.in',
+      'https://www.titanxfbd.in',
+      'https://titanxgym.pages.dev',
+    ];
     const allowedOrigins = [
+      ...productionOrigins,
       process.env.APP_URL?.trim(),
       process.env.FRONTEND_URL?.trim(),
       process.env.CORS_ORIGIN?.trim(),
-    ].filter((value): value is string => Boolean(value));
+    ].flatMap((value) => value?.split(',').map((entry) => entry.trim().replace(/\/$/, '')) || [])
+      .filter((value): value is string => Boolean(value));
     const sameOrigin = origin === req.protocol + '://' + req.get('host');
     const devOrigin = process.env.NODE_ENV !== 'production' && ['localhost','127.0.0.1'].includes(req.hostname) &&
       /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin || '');

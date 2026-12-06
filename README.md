@@ -37,6 +37,8 @@ Full-stack web application and PWA for **TITAN X – Faridabad's Home of Strengt
 | `PORT` | Server port (defaults to `3000`) |
 | `JWT_SECRET` | Secret for signing admin session tokens (min 16 chars) |
 | `MONGODB_URI` | MongoDB connection string (`mongodb+srv://...` or `mongodb://...`) |
+| `APP_URL` / `FRONTEND_URL` / `CORS_ORIGIN` | Allowed frontend origins. Production origins: `https://titanxfbd.in`, `https://www.titanxfbd.in`, and `https://titanxgym.pages.dev` |
+| `PUBLIC_API_URL` | Public Render API origin, for example `https://titanxgym.onrender.com` |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Optional initial owner login override (if unset, use the in-app First-Run Setup form at `/admin/login`) |
 | `WHATSAPP_API_VERSION` | Meta Graph API version (e.g. `v21.0`) |
 | `WHATSAPP_PHONE_NUMBER_ID` | Meta WhatsApp Cloud API Phone Number ID |
