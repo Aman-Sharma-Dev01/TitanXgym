@@ -3,7 +3,8 @@ import express, { Router } from 'express';
 import { Resend } from 'resend';
 import mongoose from 'mongoose';
 import { isMongoConnected } from '../db/mongo.ts';
-import { BroadcastModel, DeliveryEventModel, NotificationModel } from '../models/index.ts';
+import { BroadcastModel, DeliveryEventModel, NotificationModel, ServiceWindowModel } from '../models/index.ts';
+import { pauseChannel } from '../services/deliveryPolicy.ts';
 import { route } from '../services/http.ts';
 
 export const webhooks = Router();
@@ -32,6 +33,16 @@ webhooks.post('/whatsapp', route(async (req, res) => {
   const body = JSON.parse(req.body.toString());
   for (const entry of body.entry || []) {
     for (const change of entry.changes || []) {
+      const phoneId = change.value?.metadata?.phone_number_id;
+      for (const inbound of change.value?.messages || []) {
+        const timestamp = Number(inbound.timestamp) * 1000;
+        const expires = timestamp + 86400000;
+        if (!/^\d+$/.test(phoneId || '') || !/^\d{7,15}$/.test(inbound.from || '') ||
+            !['text','image','audio','video','document','location','contacts','interactive','button','sticker'].includes(inbound.type) ||
+            !Number.isFinite(timestamp) || timestamp > Date.now() || expires <= Date.now()) continue;
+        await ServiceWindowModel.updateOne({ _id: phoneId + ':' + inbound.from },
+          { $max: { expires: new Date(expires) } }, { upsert: true });
+      }
       for (const event of change.value?.statuses || []) {
         const allowed = previous[event.status];
         if (!allowed || !event.id) continue;
@@ -39,6 +50,9 @@ webhooks.post('/whatsapp', route(async (req, res) => {
         const identity = callback ? { _id: callback[1], retry_count: Number(callback[2]) } : { external_message_id: event.id };
         const retry = event.status === 'failed' && callback && Number(callback[2]) < 6 &&
           [130429,131000,131016,131048,131056].includes(event.errors?.[0]?.code);
+        if (retry && [130429,131048].includes(event.errors?.[0]?.code)) {
+          await pauseChannel('whatsapp', new Date(Date.now() + 60000 * Number(callback![2])));
+        }
         await NotificationModel.updateOne({ channel: 'whatsapp', ...identity, status: { $in: allowed } }, {
           $set: { status: retry ? 'queued' : event.status, external_message_id: event.id,
             error_message: event.errors?.[0]?.title || null,

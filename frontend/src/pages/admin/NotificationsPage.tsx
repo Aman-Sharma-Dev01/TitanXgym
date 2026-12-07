@@ -22,6 +22,13 @@ import type {
 } from '../../types/gym';
 
 type BroadcastAudience = 'all' | 'active' | 'expiring_soon' | 'expired' | 'pending_dues';
+interface DispatchSummary {
+  whatsappQueued: number;
+  emailQueued: number;
+  whatsapp: { daily: number };
+  resend: { daily: number; monthly: number };
+  limits: { freeWhatsAppOnly: boolean; resendDaily: number; resendMonthly: number };
+}
 
 const EVENT_PRESETS: Array<{
   label: string;
@@ -61,6 +68,7 @@ export const NotificationsPage: React.FC = () => {
   const [tab, setTab] = useState<'alerts' | 'broadcast' | 'logs' | 'templates'>('alerts');
   const [inAppList, setInAppList] = useState<NotificationRecord[]>([]);
   const [deliveryLogs, setDeliveryLogs] = useState<NotificationRecord[]>([]);
+  const [dispatch, setDispatch] = useState<DispatchSummary>();
   const [templates, setTemplates] = useState<NotificationTemplate[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastRecord[]>([]);
   const [audienceCounts, setAudienceCounts] = useState<BroadcastAudienceCounts | null>(null);
@@ -74,6 +82,7 @@ export const NotificationsPage: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [runningJob, setRunningJob] = useState(false);
+  const [runningExpiredReminder, setRunningExpiredReminder] = useState(false);
 
   // Broadcast form state
   const [broadcastTitle, setBroadcastTitle] = useState('');
@@ -119,11 +128,12 @@ export const NotificationsPage: React.FC = () => {
       } else {
         const channel = tab === 'alerts' ? 'in_app' : filterChannel === 'all' ? 'logs' : filterChannel;
         const status = tab === 'alerts' ? alertStatusFilter : filterStatus;
-        const data = await apiFetch<{ notifications: NotificationRecord[]; whatsappStatus: { configured: boolean }; emailStatus: { configured: boolean } }>(
+        const data = await apiFetch<{ notifications: NotificationRecord[]; dispatch?: DispatchSummary; whatsappStatus: { configured: boolean }; emailStatus: { configured: boolean } }>(
           '/api/admin/notifications?channel=' + channel + '&status=' + status);
         if (current !== generation.current) return;
         (tab === 'alerts' ? setInAppList : setDeliveryLogs)(data.notifications);
         setWaStatus(data.whatsappStatus); setEmailStatus(data.emailStatus);
+        setDispatch(data.dispatch);
       }
     } catch (err) { if (current === generation.current) setErrorMsg(err instanceof Error ? err.message : 'Unable to load notifications.'); }
     finally { if (current === generation.current) setLoading(false); }
@@ -133,7 +143,7 @@ export const NotificationsPage: React.FC = () => {
 
   const hasPendingCampaign = broadcasts.some(b => ['queued','preparing','dispatching','submitted'].includes(b.state || ''));
   useEffect(() => {
-    if (tab !== 'broadcast' || !hasPendingCampaign) return;
+    if (tab !== 'logs' && (tab !== 'broadcast' || !hasPendingCampaign)) return;
     const timer = setInterval(() => { if (!document.hidden) void loadAll(); }, 15000);
     return () => clearInterval(timer);
   }, [tab, hasPendingCampaign, loadAll]);
@@ -175,6 +185,31 @@ export const NotificationsPage: React.FC = () => {
       await loadAll();
     } finally {
       setRunningJob(false);
+    }
+  };
+
+  const handleExpiredReminder = async () => {
+    if (!window.confirm(
+      'Queue renewal reminders for all expired members? WhatsApp template messages may be charged. Resend stays within its configured free quota. Each member can receive this reminder once per calendar month.',
+    )) return;
+    setRunningExpiredReminder(true);
+    setToast(null);
+    setErrorMsg(null);
+    try {
+      const result = await apiFetch<{
+        scanned: number;
+        emailQueued: number;
+        whatsappQueued: number;
+        whatsappSkipped: number;
+      }>('/api/admin/reminders/expired', { method: 'POST' });
+      setToast(
+        `Expired renewal reminders: ${result.scanned} members checked · ${result.whatsappQueued} WhatsApp queued · ${result.emailQueued} Resend emails queued · ${result.whatsappSkipped} WhatsApp skipped (template/configuration).`,
+      );
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to queue expired-member reminders.');
+    } finally {
+      setRunningExpiredReminder(false);
     }
   };
 
@@ -275,15 +310,28 @@ export const NotificationsPage: React.FC = () => {
             In-app alert center, gym-wide event broadcasts, WhatsApp & Email logs, and templates.
           </p>
         </div>
-        <AsyncButton
-          type="button"
-          action={() => handleRunDaily()}
-          disabled={runningJob}
-          className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60 whitespace-nowrap"
-        >
-          <Play className="h-3.5 w-3.5" />
-          {runningJob ? 'Running Check...' : 'Run Daily Check Now'}
-        </AsyncButton>
+        <div className="flex flex-wrap gap-2">
+          {user?.role === 'owner' && (
+            <AsyncButton
+              type="button"
+              action={handleExpiredReminder}
+              disabled={runningExpiredReminder}
+              className="inline-flex items-center gap-2 rounded-md border border-white/15 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-white/5 disabled:opacity-60 whitespace-nowrap"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {runningExpiredReminder ? 'Queueing...' : 'Remind Expired Members'}
+            </AsyncButton>
+          )}
+          <AsyncButton
+            type="button"
+            action={() => handleRunDaily()}
+            disabled={runningJob}
+            className="inline-flex items-center gap-2 rounded-md bg-[#EF1717] px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#d11313] disabled:opacity-60 whitespace-nowrap"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {runningJob ? 'Running Check...' : 'Run Daily Check Now'}
+          </AsyncButton>
+        </div>
       </div>
 
       {/* Integration Status Warnings */}
@@ -295,8 +343,7 @@ export const NotificationsPage: React.FC = () => {
               <div>
                 <div className="font-semibold text-white">WhatsApp integration not configured</div>
                 <p className="mt-1 text-amber-200/80">
-                  Set Meta Cloud API credentials in backend environment variables to enable automated
-                  automated WhatsApp utility notifications.{' '}
+                  Set Meta Cloud API credentials in backend environment variables to enable WhatsApp utility notifications.{' '}
                   <Link to="/admin/settings" className="underline text-white">
                     Configure in Settings
                   </Link>
@@ -706,6 +753,14 @@ export const NotificationsPage: React.FC = () => {
 
       {tab === 'logs' && (
         <div className="space-y-4">
+          {dispatch && <div className="grid gap-3 text-sm text-neutral-300 md:grid-cols-2">
+            <div className="rounded-md border border-white/10 p-3"><strong>WhatsApp · {dispatch.whatsappQueued} queued</strong>
+              <p>{dispatch.whatsapp.daily} attempts today (UTC) · {dispatch.limits.freeWhatsAppOnly
+                ? 'Outside-window sends enabled for welcome and expiry reminders'
+                : 'Paid templates allowed for all utility events'}</p></div>
+            <div className="rounded-md border border-white/10 p-3"><strong>Email · {dispatch.emailQueued} queued</strong>
+              <p>Resend attempts (UTC) · {dispatch.resend.daily}/{dispatch.limits.resendDaily} today · {dispatch.resend.monthly}/{dispatch.limits.resendMonthly} this month</p></div>
+          </div>}
           <div className="flex gap-3">
             <select
               value={filterChannel}
@@ -723,6 +778,8 @@ export const NotificationsPage: React.FC = () => {
             >
               <option value="all">All Statuses</option>
               <option value="queued">Queued</option>
+              <option value="sending">Sending</option>
+              <option value="deferred">Deferred</option>
               <option value="unconfirmed">Awaiting confirmation</option>
               <option value="read">Read</option>
               <option value="skipped">Skipped</option>
@@ -771,6 +828,8 @@ export const NotificationsPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-xs text-[#A0A0A0]">
                         {log.error_message || log.external_message_id || '—'}
+                        {log.status === 'queued' && log.due_at && new Date(log.due_at) > new Date() &&
+                          <div>Eligible after {new Date(log.due_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</div>}
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-xs text-[#737373]">
                         {log.created_at}

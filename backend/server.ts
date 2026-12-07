@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
+import mongoose from 'mongoose';
 import { timingSafeEqual } from 'node:crypto';
 import { webhooks } from './server/routes/webhooks.ts';
 import { apiError, rateLimit, route } from './server/services/http.ts';
@@ -8,7 +9,8 @@ import { connectMongo, getMongoStatus } from './server/db/mongo.ts';
 import { adminRouter } from './server/routes/adminRoutes.ts';
 import { authRouter } from './server/routes/authRoutes.ts';
 import { publicRouter } from './server/routes/publicRoutes.ts';
-import { startScheduler, schedulerTick } from './server/services/schedulerService.ts';
+import { startScheduler, schedulerTick, stopScheduler } from './server/services/schedulerService.ts';
+import { messagingLimits } from './server/services/deliveryPolicy.ts';
 
 export function createApp() {
   const app = express();
@@ -66,6 +68,10 @@ export function createApp() {
       mongo: getMongoStatus(),
     });
   });
+  app.get('/api/ready', (_req, res) => {
+    const ready = getMongoStatus().connected;
+    res.status(ready ? 200 : 503).json({ ready });
+  });
 
   app.use('/api/public', publicRouter);
   app.post('/api/jobs/notifications', route(async (req, res) => {
@@ -88,13 +94,30 @@ async function startServer(): Promise<void> {
   if (process.env.NODE_ENV === 'production' && (process.env.JWT_SECRET?.trim().length || 0) < 16) {
     throw new Error('Set a persistent JWT_SECRET of at least 16 characters.');
   }
-  await connectMongo();
+  messagingLimits();
+  if (!await connectMongo() && process.env.NODE_ENV === 'production') {
+    throw new Error('MongoDB must be available before the production API starts.');
+  }
   startScheduler();
   const app = createApp();
   const port = Number(process.env.PORT || 3001);
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`TITAN X API server running on http://0.0.0.0:${port}`);
   });
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    const deadline = setTimeout(() => process.exit(1), 45000).unref();
+    try {
+      await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), stopScheduler()]);
+      await mongoose.disconnect();
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void startServer();

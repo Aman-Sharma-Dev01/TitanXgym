@@ -198,7 +198,7 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
         method: 'POST',
         body: JSON.stringify({ member_db_id: s.member_db_id, channel: 'email' }),
       });
-      setToast({ ok: true, msg: `Email sent to ${s.full_name}.` });
+      setToast({ ok: true, msg: `Email queued for ${s.full_name}.` });
     } catch (err) {
       setToast({ ok: false, msg: err instanceof Error ? err.message : 'Email failed' });
     }

@@ -3,11 +3,13 @@ import { Resend, type Response as ResendResponse } from 'resend';
 import { BroadcastModel, GymSettingsModel, MemberModel } from '../models/index.ts';
 import { getAudienceMembers } from './audience.ts';
 import { escapeHtml, getEmailConfigStatus } from './messagingService.ts';
+import { pauseResendRequests, reserveResendRequest, retryDelay } from './deliveryPolicy.ts';
 
 const requestOptions = () => ({ signal: AbortSignal.timeout(15000) });
 
 function checked<T>(result: ResendResponse<T>) {
-  if (result.error) throw Object.assign(new Error(result.error.message), { status: result.error.statusCode });
+  if (result.error) throw Object.assign(new Error(result.error.message), { status: result.error.statusCode,
+    retryAfter: retryDelay(result.headers?.['retry-after']) });
   return result.data;
 }
 
@@ -36,7 +38,8 @@ export async function runMarketing() {
       const held = await GymSettingsModel.updateOne({ marketing_owner: lease },
         { $set: { marketing_lease_until: new Date(Date.now() + 120000) } });
       if (!held.matchedCount) throw new Error('Campaign worker lease expired.');
-      await new Promise(resolve => setTimeout(resolve, 550));
+      const availableAt = await reserveResendRequest();
+      if (availableAt) throw Object.assign(new Error('Waiting for Resend API capacity.'), { availableAt });
     }
     campaign = await BroadcastModel.findOne({ state: { $in: ['queued','preparing','dispatching','submitted'] } })
       .sort({ created_at: 1 }).select('+attachment_token');
@@ -93,7 +96,7 @@ export async function runMarketing() {
         if (existing.error && existing.error.statusCode !== 404 && existing.error.name !== 'not_found') checked(existing);
         const fields = { email, firstName: member.full_name, properties };
         if (!existing.data) {
-          if (usage.contacts.used + newContacts >= usage.contacts.limit) throw new Error('Resend contact limit reached.');
+          if (usage.contacts.limit != null && usage.contacts.used + newContacts >= usage.contacts.limit) throw new Error('Resend contact limit reached.');
           await pace();
           checked(await client.contacts.create({ ...fields, segments: [{ id: segmentId }] }, requestOptions()));
           newContacts++;
@@ -134,9 +137,12 @@ export async function runMarketing() {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Contact sync failed.';
     const status = (error as { status?: number }).status;
+    const backoff = error as { availableAt?: Date; retryAfter?: number };
+    const nextAttempt = backoff.availableAt || new Date(Date.now() + (status === 429 ? (backoff.retryAfter || 60) * 1000 : 300000));
+    if (status === 429) await pauseResendRequests(nextAttempt);
     if (campaign) {
       const permanent = status && status >= 400 && status < 500 && status !== 429 && status !== 409;
-      await BroadcastModel.updateOne({ _id: campaign._id }, { error_message: message, next_attempt: new Date(Date.now() + 300000),
+      await BroadcastModel.updateOne({ _id: campaign._id }, { error_message: message, next_attempt: nextAttempt,
         ...(permanent ? { state: 'failed' } : {}) });
     }
     await GymSettingsModel.updateOne({ marketing_owner: lease }, { contact_sync_error: message });

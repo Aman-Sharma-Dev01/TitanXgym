@@ -1,7 +1,7 @@
 import { drainDeliveries } from './deliveryWorker.ts';
 import { runMarketing } from './marketingService.ts';
 import cron from 'node-cron';
-import { isMongoConnected } from '../db/mongo.ts';
+import { connectMongo, isMongoConnected } from '../db/mongo.ts';
 import {
   GymSettingsModel,
   NotificationModel,
@@ -9,9 +9,10 @@ import {
   SchedulerRunModel,
   SubscriptionModel,
 } from '../models/index.ts';
-import { computeSubscriptionState, getNowIST, getTodayIST } from '../utils/time.ts';
+import { addDuration, computeSubscriptionState, getNowIST, getTodayIST } from '../utils/time.ts';
 import {
   createInAppAlert,
+  getEmailConfigStatus,
   interpolateTemplate,
   sendEmailMessage,
   sendWhatsAppMessage,
@@ -61,10 +62,10 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
       }
     }
 
-    const subs = await SubscriptionModel.find({ is_current: true })
+    const subs = SubscriptionModel.find({ is_current: true })
       .select('member_db_id plan_name expiry_date pending_amount status_override')
       .populate('member_db_id', 'member_id full_name mobile email whatsapp_opt_in deleted_at')
-      .lean();
+      .lean().cursor({ batchSize: 100 });
 
     const templates = (await NotificationTemplateModel.find({ enabled: true }).lean()) as Array<{
       template_key: string;
@@ -75,7 +76,13 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
       body: string;
     }>;
 
-    for (const raw of subs as Array<Record<string, unknown>>) {
+    const emailConfig = await getEmailConfigStatus();
+    const resendConfigured = emailConfig.configured && emailConfig.provider === 'resend';
+    const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).select('whatsapp_phone_number_id whatsapp_waba_id').lean();
+    const phone = process.env.WHATSAPP_PHONE_NUMBER_ID || settings?.whatsapp_phone_number_id;
+    const waConfigured = phone && process.env.WHATSAPP_ACCESS_TOKEN && (process.env.WHATSAPP_WABA_ID || settings?.whatsapp_waba_id);
+    const validUntil = new Date(addDuration(todayIST, 1, 'days') + 'T00:00:00+05:30');
+    for await (const raw of subs) {
       const mem = raw.member_db_id as Record<string, unknown> | null;
       if (!mem || mem.deleted_at) continue;
 
@@ -100,98 +107,84 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
 
       if (state.daysRemaining === 7 || state.daysRemaining === 3 || state.daysRemaining === 1) {
         const key = `in_app:expiring_${state.daysRemaining}d:${subId}:${expiryDate}`;
-        const before = await NotificationModel.findOne({ dedupe_key: key }).lean();
-        if (!before) {
-          await createInAppAlert(
-            'expiring_soon',
-            `Expiring in ${state.daysRemaining} day${state.daysRemaining === 1 ? '' : 's'}`,
-            `${fullName} (${memberId}) · ${planName} expires on ${expiryDate}.`,
-            memberDbId,
-            subId,
-            key,
-          );
-          alertsCreated++;
-        }
+        const inserted = await createInAppAlert(
+          'expiring_soon',
+          `Expiring in ${state.daysRemaining} day${state.daysRemaining === 1 ? '' : 's'}`,
+          `${fullName} (${memberId}) · ${planName} expires on ${expiryDate}.`,
+          memberDbId,
+          subId,
+          key,
+        );
+        if (inserted) alertsCreated++;
       } else if (state.daysRemaining === 0 || state.daysRemaining === -1) {
         const key = `in_app:expired:${subId}:${expiryDate}`;
-        const before = await NotificationModel.findOne({ dedupe_key: key }).lean();
-        if (!before) {
-          await createInAppAlert(
-            'expired',
-            state.daysRemaining === 0 ? 'Membership Expires Today' : 'Membership Expired',
-            `${fullName} (${memberId}) · ${planName} ended on ${expiryDate}.`,
-            memberDbId,
-            subId,
-            key,
-          );
-          alertsCreated++;
-        }
+        const inserted = await createInAppAlert(
+          'expired',
+          state.daysRemaining === 0 ? 'Membership Expires Today' : 'Membership Expired',
+          `${fullName} (${memberId}) · ${planName} ended on ${expiryDate}.`,
+          memberDbId,
+          subId,
+          key,
+        );
+        if (inserted) alertsCreated++;
       }
 
       if (pendingAmount > 0) {
         const key = `in_app:pending:${subId}:${todayIST}`;
-        const before = await NotificationModel.findOne({ dedupe_key: key }).lean();
-        if (!before) {
-          await createInAppAlert(
-            'payment_pending',
-            'Pending Payment Due',
-            `${fullName} (${memberId}) has INR ${pendingAmount} pending.`,
-            memberDbId,
-            subId,
-            key,
-          );
-          alertsCreated++;
-        }
+        const inserted = await createInAppAlert(
+          'payment_pending',
+          'Pending Payment Due',
+          `${fullName} (${memberId}) has INR ${pendingAmount} pending.`,
+          memberDbId,
+          subId,
+          key,
+        );
+        if (inserted) alertsCreated++;
       }
 
-      for (const tpl of templates) {
-        if (tpl.days_offset === null || tpl.days_offset !== state.daysRemaining) continue;
-        const dedupeKey = `${tpl.channel}:${tpl.template_key}:${subId}:${expiryDate}`;
-        if (await NotificationModel.exists({ dedupe_key: dedupeKey })) continue;
-
-        const msgText = interpolateTemplate(tpl.body, {
-          member_name: fullName,
-          member_id: memberId,
-          expiry_date: expiryDate,
-          days_remaining: Math.max(0, state.daysRemaining),
-          plan_name: planName,
+      const matching = templates.filter(t => t.days_offset === state.daysRemaining);
+      if (!matching.length) continue;
+      const type = state.daysRemaining === -1 ? 'expired_1d' : 'expiry_' + state.daysRemaining + 'd';
+      const suffix = [type, subId, expiryDate].join(':');
+      const dedupeKey = 'reminder:' + suffix;
+      // Respect reminders already scheduled by a previous release.
+      const emailDedupeKey = 'scheduled:email:' + suffix;
+      const whatsappDedupeKey = 'scheduled:whatsapp:' + suffix;
+      if (await NotificationModel.exists({ dedupe_key: { $in: [
+        dedupeKey,
+        'email:' + suffix,
+        'whatsapp:' + suffix,
+        emailDedupeKey,
+        whatsappDedupeKey,
+      ] } })) continue;
+      const ctx = { member_name: fullName, member_id: memberId, expiry_date: expiryDate,
+        days_remaining: state.daysRemaining, plan_name: planName };
+      const mail = matching.find(t => t.channel === 'email');
+      const emailValidUntil = new Date(addDuration(todayIST, 2, 'days') + 'T00:00:00+05:30');
+      const emailJob = email && resendConfigured && mail ? {
+        memberDbId, subscriptionId: subId, validUntil: emailValidUntil, type, dedupeKey: emailDedupeKey, toEmail: email,
+        subject: interpolateTemplate(mail.subject || 'TITAN X Membership Reminder', ctx),
+        bodyText: interpolateTemplate(mail.body, ctx), title: `Email Reminder (${memberId})` } : undefined;
+      const wa = matching.find(t => t.channel === 'whatsapp' && t.meta_template_name);
+      const canUseWhatsApp = wa && optIn && waConfigured;
+      if (wa && optIn && waConfigured && !canUseWhatsApp) {
+        await NotificationModel.updateOne({ dedupe_key: whatsappDedupeKey }, { $setOnInsert: {
+          type, channel: 'whatsapp', member_db_id: memberDbId, subscription_id: subId, status: 'skipped',
+          title: `WhatsApp Reminder (${memberId})`, message: interpolateTemplate(wa.body, ctx),
+          error_message: 'No free WhatsApp service window.',
+        } }, { upsert: true });
+      } else if (canUseWhatsApp && wa) {
+        const result = await sendWhatsAppMessage({ memberDbId, subscriptionId: subId, validUntil, type,
+          dedupeKey: whatsappDedupeKey, mobile, optIn, messageBody: interpolateTemplate(wa.body, ctx),
+          templateParams: type === 'expired_1d' ? [fullName, expiryDate] : [fullName, expiryDate, String(state.daysRemaining)],
+          title: `WhatsApp Reminder (${memberId})`,
+          allowPaidTemplate: true,
         });
-
-        if (tpl.channel === 'whatsapp') {
-          if (!optIn) continue;
-          whatsappAttempted++;
-          await sendWhatsAppMessage({
-            memberDbId,
-            subscriptionId: subId,
-            mobile,
-            optIn,
-            messageBody: msgText,
-            metaTemplateName: tpl.meta_template_name,
-            templateParams: [fullName, expiryDate, String(Math.max(0, state.daysRemaining))],
-            type: tpl.template_key,
-            title: `WhatsApp Reminder (${memberId})`,
-            dedupeKey,
-          });
-        } else if (tpl.channel === 'email' && email) {
-          emailAttempted++;
-          const subject = interpolateTemplate(tpl.subject || 'TITAN X Membership Reminder', {
-            member_name: fullName,
-            member_id: memberId,
-            expiry_date: expiryDate,
-            days_remaining: Math.max(0, state.daysRemaining),
-            plan_name: planName,
-          });
-          await sendEmailMessage({
-            memberDbId,
-            subscriptionId: subId,
-            toEmail: email,
-            subject,
-            bodyText: msgText,
-            type: tpl.template_key,
-            title: `Email Reminder (${memberId})`,
-            dedupeKey,
-          });
-        }
+        if ('inserted' in result && result.inserted) whatsappAttempted++;
+      }
+      if (emailJob) {
+        const result = await sendEmailMessage(emailJob);
+        if ('inserted' in result && result.inserted) emailAttempted++;
       }
     }
 
@@ -221,16 +214,39 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
   }
 }
 
-export async function schedulerTick() {
-  if (!isMongoConnected()) return;
+async function scheduleReminders() {
   const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).select('reminder_hour_ist').lean();
   if (getNowIST().hour >= (settings?.reminder_hour_ist ?? 9)) await runDailyExpiryAndReminderJob();
-  await Promise.all([drainDeliveries(), runMarketing()]);
 }
 
+const runningTasks = new Map<() => Promise<void>, Promise<void>>();
+let stopping = false;
+export async function schedulerTick() {
+  if (stopping) return;
+  const connected = await connectMongo();
+  if (!connected || stopping) return;
+  const started = [];
+  for (const work of [scheduleReminders, drainDeliveries, runMarketing]) {
+    if (runningTasks.has(work)) continue;
+    const task = work().finally(() => runningTasks.delete(work));
+    runningTasks.set(work, task);
+    started.push(task);
+  }
+  await Promise.all(started);
+}
+
+let startupTick: ReturnType<typeof setTimeout>;
 export function startScheduler(): void {
+  stopping = false;
   cronTask?.stop();
   const tick = () => schedulerTick().catch(() => console.error('Notification scheduler tick failed'));
-  cronTask = cron.schedule('* * * * *', tick, { timezone: 'Asia/Kolkata', noOverlap: true });
-  setTimeout(tick, 1000).unref();
+  cronTask = cron.schedule('* * * * *', tick, { timezone: 'Asia/Kolkata' });
+  startupTick = setTimeout(tick, 1000).unref();
+}
+
+export async function stopScheduler() {
+  stopping = true;
+  clearTimeout(startupTick);
+  await cronTask?.stop();
+  await Promise.allSettled(runningTasks.values());
 }

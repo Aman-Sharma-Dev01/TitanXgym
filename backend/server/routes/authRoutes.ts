@@ -161,27 +161,27 @@ authRouter.post('/forgot-password', route(async (req, res) => {
   }
 
   const normalized = String(email).trim().toLowerCase();
-  const admin = await AdminModel.findOne({ email: normalized });
-
+  const code = String(crypto.randomInt(100000, 1000000));
+  const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+  const admin = await AdminModel.findOneAndUpdate({ email: normalized, $or: [
+    { reset_expires_at: null }, { reset_expires_at: { $lte: new Date(Date.now() + 14 * 60000) } },
+  ] }, { $set: { reset_token_hash: codeHash, reset_expires_at: new Date(Date.now() + 15 * 60000) } });
   if (admin) {
-    const code = String(crypto.randomInt(100000, 999999));
-    const codeHash = crypto.createHash('sha256').update(code).digest('hex');
-    admin.reset_token_hash = codeHash;
-    admin.reset_expires_at = new Date(Date.now() + 15 * 60 * 1000);
-    await admin.save();
-
-    await sendEmailMessage({
+    const result = await sendEmailMessage({
       toEmail: admin.email,
       subject: 'TITAN X Admin Password Reset Code',
       bodyText: `Hello ${admin.name},\n\nYour password reset verification code is: ${code}\n\nThis code expires in 15 minutes.`,
       type: 'password_reset',
       title: 'Admin Password Reset',
     });
+    if (!result.ok && !('ambiguous' in result && result.ambiguous)) {
+      await AdminModel.updateOne({ _id: admin._id, reset_token_hash: codeHash }, { $unset: { reset_token_hash: 1, reset_expires_at: 1 } });
+    }
   }
 
   res.json({
     ok: true,
-    message: 'If an admin account matches that email, a 6-digit reset code has been dispatched.',
+    message: 'If an admin account matches that email, check your inbox for a 6-digit reset code.',
   });
 }));
 

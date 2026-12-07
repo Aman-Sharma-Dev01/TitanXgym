@@ -128,6 +128,7 @@ export interface NotificationRecord {
   external_message_id: string | null;
   error_message: string | null;
   retry_count: number;
+  due_at?: string;
   sent_at: string | null;
   created_at: string;
 }

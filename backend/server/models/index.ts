@@ -102,6 +102,10 @@ const notificationSchema = new Schema(
     retry_count: { type: Number, default: 0 },
     payload: { type: Schema.Types.Mixed, select: false },
     due_at: { type: Date },
+    priority: { type: Number, default: 0 },
+    valid_until: Date,
+    replay_until: Date,
+    delivery_provider: String,
     attempted_at: Date,
     scheduled_for: { type: String, default: null },
     sent_at: { type: Date, default: null },
@@ -110,6 +114,7 @@ const notificationSchema = new Schema(
 );
 notificationSchema.index({ dedupe_key: 1 }, { unique: true, sparse: true });
 notificationSchema.index({ status: 1, due_at: 1 });
+notificationSchema.index({ channel: 1, status: 1, priority: -1, due_at: 1, _id: 1 });
 notificationSchema.index({ created_at: -1 });
 
 const notificationTemplateSchema = new Schema(
@@ -258,3 +263,16 @@ const requestSchema = new Schema({
 export const RequestModel = mongoose.models.Request || mongoose.model('Request', requestSchema);
 const deliveryEventSchema = new Schema({ _id: String, broadcast_id: { type: String, index: true }, event: String });
 export const DeliveryEventModel = mongoose.models.DeliveryEvent || mongoose.model('DeliveryEvent', deliveryEventSchema);
+
+const dispatchGateSchema = new Schema({
+  _id: String, owner: String, lease_until: Date, next_at: Date,
+});
+export const DispatchGateModel = mongoose.models.DispatchGate || mongoose.model('DispatchGate', dispatchGateSchema);
+
+const usageSchema = new Schema({
+  _id: String, day: String, daily: Number, monthly: Number, expires: { type: Date, expires: 0 },
+});
+export const MessagingUsageModel = mongoose.models.MessagingUsage || mongoose.model('MessagingUsage', usageSchema);
+
+const serviceWindowSchema = new Schema({ _id: String, expires: { type: Date, expires: 0 } });
+export const ServiceWindowModel = mongoose.models.ServiceWindow || mongoose.model('ServiceWindow', serviceWindowSchema);

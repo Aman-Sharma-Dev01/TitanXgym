@@ -47,6 +47,7 @@ import {
   sendWhatsAppMessage,
 } from '../services/messagingService.ts';
 import { runDailyExpiryAndReminderJob } from '../services/schedulerService.ts';
+import { queueOverview } from '../services/deliveryPolicy.ts';
 import { generatePaymentReceiptPdf } from '../services/receiptService.ts';
 import { addDuration, computeSubscriptionState, getTodayIST } from '../utils/time.ts';
 
@@ -1507,6 +1508,7 @@ adminRouter.get('/notifications', route(async (req, res) => {
       external_message_id: n.external_message_id,
       error_message: n.error_message,
       retry_count: n.retry_count,
+      due_at: n.due_at,
       sent_at: n.sent_at,
       created_at: n.created_at,
     };
@@ -1514,6 +1516,11 @@ adminRouter.get('/notifications', route(async (req, res) => {
 
   res.json({
     notifications,
+    ...(channel !== 'in_app' ? { dispatch: {
+      ...await queueOverview(),
+      whatsappQueued: await NotificationModel.countDocuments({ channel: 'whatsapp', status: 'queued' }),
+      emailQueued: await NotificationModel.countDocuments({ channel: 'email', status: 'queued' }),
+    } } : {}),
     whatsappStatus: await getWhatsAppConfigStatus(),
     emailStatus: await getEmailConfigStatus(),
   });
@@ -1753,6 +1760,98 @@ adminRouter.post('/reminders/manual', mutation(async (req, res) => {
   }
 
   res.status(400).json({ error: 'Manual reminders are available by email.' });
+}));
+
+adminRouter.post('/reminders/expired', requireRole('owner'), mutation(async (_req, res) => {
+  const today = getTodayIST();
+  const month = today.slice(0, 7);
+  const [subscriptions, templates, emailConfig, whatsappConfig] = await Promise.all([
+    SubscriptionModel.find({
+      is_current: true,
+      expiry_date: { $lt: today },
+      status_override: { $ne: 'suspended' },
+    })
+      .select('member_db_id plan_name expiry_date')
+      .populate('member_db_id', 'member_id full_name mobile email whatsapp_opt_in deleted_at')
+      .lean(),
+    NotificationTemplateModel.find({ template_key: 'expired_renewal', enabled: true }).lean(),
+    getEmailConfigStatus(),
+    getWhatsAppConfigStatus(),
+  ]);
+  const emailTemplate = templates.find(template => template.channel === 'email');
+  const whatsappTemplate = templates.find(template => template.channel === 'whatsapp');
+  let scanned = 0;
+  let emailQueued = 0;
+  let whatsappQueued = 0;
+  let whatsappSkipped = 0;
+
+  for (const raw of subscriptions) {
+    const subscription = raw as Record<string, unknown>;
+    const member = subscription.member_db_id as Record<string, unknown> | null;
+    if (!member || member.deleted_at) continue;
+    scanned++;
+
+    const subscriptionId = String(subscription._id);
+    const memberDbId = String(member._id);
+    const memberId = String(member.member_id);
+    const fullName = String(member.full_name);
+    const expiryDate = String(subscription.expiry_date);
+    const planName = String(subscription.plan_name);
+    const context = { member_name: fullName, member_id: memberId, expiry_date: expiryDate, plan_name: planName };
+
+    const emailKey = `expired_renewal:email:${month}:${subscriptionId}`;
+    if (member.email && emailTemplate && emailConfig.configured && emailConfig.provider === 'resend' &&
+        !await NotificationModel.exists({ dedupe_key: emailKey })) {
+      const result = await sendEmailMessage({
+        memberDbId,
+        subscriptionId,
+        toEmail: String(member.email),
+        subject: interpolateTemplate(emailTemplate.subject || 'Renew Your TITAN X Membership', context),
+        bodyText: interpolateTemplate(emailTemplate.body, context),
+        type: 'expired_renewal',
+        title: `Expired Membership Renewal (${memberId})`,
+        dedupeKey: emailKey,
+      });
+      if ('inserted' in result && result.inserted) emailQueued++;
+    }
+
+    if (!member.whatsapp_opt_in) continue;
+    const whatsappKey = `expired_renewal:whatsapp:${month}:${subscriptionId}`;
+    if (await NotificationModel.exists({ dedupe_key: whatsappKey })) continue;
+    if (whatsappTemplate?.meta_template_name && whatsappConfig.configured) {
+      const result = await sendWhatsAppMessage({
+        memberDbId,
+        subscriptionId,
+        mobile: String(member.mobile),
+        optIn: true,
+        messageBody: interpolateTemplate(whatsappTemplate.body, context),
+        metaTemplateName: whatsappTemplate.meta_template_name,
+        templateParams: [fullName, expiryDate],
+        type: 'expired_renewal',
+        title: `Expired Membership Renewal (${memberId})`,
+        dedupeKey: whatsappKey,
+        allowPaidTemplate: true,
+      });
+      if ('inserted' in result && result.inserted) whatsappQueued++;
+    } else {
+      const reason = !whatsappConfig.configured
+        ? 'WhatsApp integration is not configured.'
+        : 'Configure an approved Meta template for expired membership renewals.';
+      const skipped = await NotificationModel.updateOne({ dedupe_key: whatsappKey }, { $setOnInsert: {
+        type: 'expired_renewal',
+        channel: 'whatsapp',
+        member_db_id: memberDbId,
+        subscription_id: subscriptionId,
+        title: `Expired Membership Renewal (${memberId})`,
+        message: whatsappTemplate?.body || 'Expired membership renewal reminder.',
+        status: 'skipped',
+        error_message: reason,
+      } }, { upsert: true });
+      if (skipped.upsertedCount) whatsappSkipped++;
+    }
+  }
+
+  res.status(202).json({ ok: true, scanned, emailQueued, whatsappQueued, whatsappSkipped, monthlyLimit: true });
 }));
 
 adminRouter.post('/reminders/run-daily', route(async (_req, res) => {

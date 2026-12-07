@@ -1,6 +1,5 @@
 import mongoose from 'mongoose';
 import {
-  MemberModel, NotificationModel,
   CounterModel,
   DeviceIntegrationModel,
   GymSettingsModel,
@@ -52,7 +51,11 @@ async function openMongo(): Promise<boolean> {
     });
     lastConnectionError = null;
     if (!seeded) {
-      await Promise.all([MemberModel.init(), NotificationModel.init()]);
+      if (process.env.NODE_ENV === 'production') {
+        const topology = await mongoose.connection.db!.admin().command({ hello: 1 });
+        if (!topology.setName && topology.msg !== 'isdbgrid') throw new Error('Transactions require a MongoDB replica set or sharded cluster.');
+      }
+      await Promise.all(Object.values(mongoose.models).map(model => model.init()));
       await seedDefaults();
       seeded = true;
     }
@@ -85,6 +88,15 @@ async function seedDefaults(): Promise<void> {
       meta_template_name: 'titanx_emergency_closure', subject: null, body: 'Hello {{member_name}}, the gym will be closed on the specified date.' },
     { template_key: 'payment_receipt', name: 'Payment confirmation', channel: 'whatsapp', days_offset: null,
       meta_template_name: 'titanx_payment_receipt', subject: null, body: 'Hello {{member_name}}, received INR {{amount_paid}}. Receipt {{receipt_number}}.' },
+    { template_key: 'welcome', name: 'Membership Welcome', channel: 'whatsapp', days_offset: null,
+      meta_template_name: null, subject: null,
+      body: "Hello {{member_name}}! Your TITAN X membership ({{member_id}}) for {{plan_name}} is registered through {{expiry_date}}. Welcome to the gym!" },
+    { template_key: 'expired_1d', name: 'Membership Expired Yesterday', channel: 'whatsapp', days_offset: -1,
+      meta_template_name: null, subject: null,
+      body: "Hello {{member_name}}, your TITAN X membership expired on {{expiry_date}}. Contact the gym to renew and continue training." },
+    { template_key: 'expired_renewal', name: 'Expired Membership Renewal', channel: 'whatsapp', days_offset: null,
+      meta_template_name: null, subject: null,
+      body: "Hello {{member_name}}, your TITAN X membership expired on {{expiry_date}}. Renew your membership and come back to training!" },
     {
       template_key: 'expiry_7d',
       name: '7 Days Before Expiry',
@@ -165,6 +177,24 @@ async function seedDefaults(): Promise<void> {
       meta_template_name: null,
       subject: 'TITAN X Membership Expires Today ({{expiry_date}})',
       body: "Hello {{member_name}},\n\nYour TITAN X membership expires today ({{expiry_date}}). Renew at the front desk to keep your active access.\n\nTITAN X – Faridabad's Home of Strength",
+    },
+    {
+      template_key: 'expired_1d',
+      name: 'Membership Expired Yesterday',
+      channel: 'email',
+      days_offset: -1,
+      meta_template_name: null,
+      subject: 'Your TITAN X Membership Has Expired',
+      body: "Hello {{member_name}},\n\nYour TITAN X ({{plan_name}}) membership expired on {{expiry_date}}. Contact the front desk to renew and continue training.\n\nTITAN X – Faridabad's Home of Strength",
+    },
+    {
+      template_key: 'expired_renewal',
+      name: 'Expired Membership Renewal',
+      channel: 'email',
+      days_offset: null,
+      meta_template_name: null,
+      subject: 'Renew Your TITAN X Membership',
+      body: "Hello {{member_name}},\n\nYour TITAN X ({{plan_name}}) membership expired on {{expiry_date}}. We would be happy to welcome you back. Contact the front desk to renew your membership.\n\nTITAN X – Faridabad's Home of Strength",
     },
     {
       template_key: 'renewal_confirmation',

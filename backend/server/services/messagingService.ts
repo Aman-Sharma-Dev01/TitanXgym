@@ -2,7 +2,8 @@ import nodemailer from 'nodemailer';
 import { randomUUID } from 'node:crypto';
 import { Resend } from 'resend';
 import { isMongoConnected } from '../db/mongo.ts';
-import { GymSettingsModel, NotificationModel } from '../models/index.ts';
+import { DispatchGateModel, GymSettingsModel, NotificationModel } from '../models/index.ts';
+import { deliveryPriority, pauseChannel, pauseResendRequests, reserveResendRequest, reserveResendSubmission, retryDelay, type Delivery } from './deliveryPolicy.ts';
 import { formatReadableDate } from '../utils/time.ts';
 
 export function escapeHtml(text: string): string {
@@ -142,10 +143,14 @@ export interface WhatsAppJob {
   type: string;
   title: string;
   dedupeKey: string;
+  fallbackEmail?: EmailJob;
+  validUntil?: Date;
+  allowPaidTemplate?: boolean;
 }
 
 export const utilityEvents = new Set([
   'expiry_7d', 'expiry_3d', 'expiry_1d', 'expiry_0d',
+  'expired_1d', 'expired_renewal', 'welcome',
   'renewal_confirmation', 'payment_receipt', 'emergency_closure',
 ]);
 
@@ -179,6 +184,7 @@ export interface EmailJob {
   type: string;
   title: string;
   dedupeKey?: string;
+  validUntil?: Date;
 }
 
 async function enqueue(channel: 'email' | 'whatsapp', params: WhatsAppJob | EmailJob, message: string) {
@@ -186,11 +192,12 @@ async function enqueue(channel: 'email' | 'whatsapp', params: WhatsAppJob | Emai
   const payload = { ...params, ...('attachments' in params ? {
     attachments: params.attachments?.map(a => ({ ...a, content: a.content.toString('base64') })),
   } : {}) };
-  await NotificationModel.updateOne({ dedupe_key: key }, { $setOnInsert: {
+  const inserted = await NotificationModel.updateOne({ dedupe_key: key }, { $setOnInsert: {
     channel, type: params.type, title: params.title, member_db_id: params.memberDbId,
     subscription_id: params.subscriptionId, message, payload, status: 'queued', due_at: new Date(),
+    valid_until: params.validUntil, priority: deliveryPriority(params.type),
   } }, { upsert: true });
-  return { ok: true, status: 'queued' };
+  return { ok: true, status: 'queued', inserted: Boolean(inserted.upsertedCount) };
 }
 
 export async function sendEmailMessage(params: EmailJob) {
@@ -204,14 +211,12 @@ export async function sendEmailMessage(params: EmailJob) {
   return result;
 }
 
-export async function deliverEmail(params: EmailJob): Promise<{
-  ok: boolean; status: string; messageId?: string; error?: string; retryAfter?: number; ambiguous?: boolean;
-}> {
+export async function deliverEmail(params: EmailJob, config?: Awaited<ReturnType<typeof getEmailConfigStatus>>): Promise<Delivery> {
   if (!params.toEmail || !params.toEmail.trim()) {
     return { ok: false, status: 'skipped', error: 'Member email address not provided' };
   }
 
-  const config = await getEmailConfigStatus();
+  config ??= await getEmailConfigStatus();
   if (!config.configured || !config.fromAddress) {
     const err = 'Email integration not configured';
     return { ok: false, status: 'failed', error: err };
@@ -236,6 +241,14 @@ export async function deliverEmail(params: EmailJob): Promise<{
     const fromHeader = formatFromHeader(config.fromName, config.fromAddress);
 
     if (config.provider === 'resend') {
+      const pause = await DispatchGateModel.findById('resend-cooldown').lean();
+      if (pause?.next_at > new Date()) {
+        return { ok: false, status: 'deferred', error: 'Resend is paused until its retry window opens.', deferUntil: pause.next_at };
+      }
+      const availableAt = await reserveResendRequest();
+      if (availableAt) return { ok: false, status: 'deferred', deferUntil: availableAt, error: 'Resend API is rate limited.' };
+      const budget = await reserveResendSubmission(params.type);
+      if (budget) return budget;
       const resend = new Resend(process.env.RESEND_API_KEY!.trim());
       const { data, error, headers } = await resend.emails.send({
         from: fromHeader,
@@ -256,15 +269,24 @@ export async function deliverEmail(params: EmailJob): Promise<{
       if (error) {
         const code = error.statusCode || 0;
         let retryAfter: number | undefined;
+        let quotaExceeded = false;
         if (['daily_quota_exceeded','monthly_quota_exceeded'].includes(error.name)) {
-          const quota = await resend.usage.get({ signal: AbortSignal.timeout(10000) });
+          quotaExceeded = true;
           const period = error.name === 'daily_quota_exceeded' ? 'daily' : 'monthly';
-          const reset = quota.data?.emails[period].resets_at;
-          retryAfter = reset ? Math.max(60, Math.ceil((Date.parse(reset) - Date.now()) / 1000)) : 86400;
+          const quota = await reserveResendRequest() ? null : await resend.usage.get({ signal: AbortSignal.timeout(10000) }).catch(() => null);
+          const reset = quota?.data?.emails[period]?.resets_at;
+          retryAfter = reset && Date.parse(reset) > Date.now() ? retryDelay(reset) : 3600;
         } else if (code === 429 || code >= 500 || !code) {
-          retryAfter = Number(headers?.['retry-after']) || 60;
+          retryAfter = retryDelay(headers?.['retry-after']);
         }
-        return { ok: false, status: 'failed', error: error.message, ambiguous: !code, retryAfter };
+        if (quotaExceeded || code === 429) {
+          const until = new Date(Date.now() + 1000 * (retryAfter ?? 60));
+          if (!quotaExceeded) await pauseResendRequests(until);
+          await DispatchGateModel.updateOne({ _id: 'resend-cooldown' }, { $max: { next_at: until } }, { upsert: true });
+          await pauseChannel('email', until);
+          return { ok: false, status: 'deferred', error: error.message, deferUntil: until };
+        }
+        return { ok: false, status: 'failed', error: error.message, ambiguous: !code || code >= 500, retryAfter };
 
       }
       externalMessageId = data?.id;
@@ -273,6 +295,7 @@ export async function deliverEmail(params: EmailJob): Promise<{
         config.provider === 'gmail_oauth'
           ? nodemailer.createTransport({
               service: 'gmail',
+              connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000,
               auth: {
                 type: 'OAuth2',
                 user: config.fromAddress,
@@ -283,6 +306,7 @@ export async function deliverEmail(params: EmailJob): Promise<{
             })
           : nodemailer.createTransport({
               host: process.env.SMTP_HOST!.trim(),
+              connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 20000,
               port: Number(process.env.SMTP_PORT || 587),
               secure: Number(process.env.SMTP_PORT || 587) === 465,
               auth: {
@@ -310,6 +334,7 @@ export async function deliverEmail(params: EmailJob): Promise<{
       externalMessageId = info.messageId;
     }
 
+    if (!externalMessageId) return { ok: false, status: 'unconfirmed', ambiguous: true, error: 'Provider returned no message ID.' };
     return { ok: true, status: 'sent', messageId: externalMessageId };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : 'Email delivery error';
@@ -354,8 +379,8 @@ export async function createInAppAlert(
   memberDbId?: string | null,
   subscriptionId?: string | null,
   dedupeKey?: string,
-): Promise<void> {
-  if (!isMongoConnected()) return;
+): Promise<boolean> {
+  if (!isMongoConnected()) return false;
   const doc = {
     type,
     channel: 'in_app',
@@ -367,8 +392,9 @@ export async function createInAppAlert(
     dedupe_key: dedupeKey || undefined,
   };
   if (dedupeKey) {
-    await NotificationModel.updateOne({ dedupe_key: dedupeKey }, { $setOnInsert: doc }, { upsert: true });
-  } else {
-    await NotificationModel.create(doc);
+    const result = await NotificationModel.updateOne({ dedupe_key: dedupeKey }, { $setOnInsert: doc }, { upsert: true });
+    return Boolean(result.upsertedCount);
   }
+  await NotificationModel.create(doc);
+  return true;
 }

@@ -6,7 +6,9 @@
     "dev": "concurrently -n frontend,backend -c cyan,magenta \"npm run dev:frontend\" \"npm run dev:backend\"",
     "dev:frontend": "cd frontend && npm run dev",
     "dev:backend": "cd backend && npm run dev",
-    "build": "cd frontend && npm run build",
+    "check": "npm --prefix backend run lint && npm --prefix frontend run lint",
+    "test": "npm --prefix backend test",
+    "build": "npm run check && npm --prefix frontend run build",
     "start": "cd backend && npm run start",
     "install:all": "cd frontend && npm install && cd ../backend && npm install",
     "clean": "cd frontend && rm -rf dist dev-dist && cd ../backend && rm -rf dist"

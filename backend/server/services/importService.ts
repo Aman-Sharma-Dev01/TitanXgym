@@ -8,11 +8,14 @@ import {
   MemberModel,
   MembershipPlanModel,
   PaymentModel,
+  NotificationTemplateModel,
   SubscriptionModel,
 } from '../models/index.ts';
 import { addDuration, getTodayIST } from '../utils/time.ts';
 import {
+  interpolateTemplate,
   sendEmailMessage,
+  sendWhatsAppMessage,
 } from './messagingService.ts';
 import { generatePaymentReceiptPdf } from './receiptService.ts';
 
@@ -100,7 +103,7 @@ export async function generateBulkImportTemplateBuffer(): Promise<Buffer> {
 
   const instructions: Array<[string, string, string]> = [
     ['full_name', 'YES', 'Member full name (minimum 2 characters).'],
-    ['mobile', 'YES', '10-digit Indian mobile number (e.g., 9876543210). Duplicate active mobiles are skipped.'],
+    ['mobile', 'YES', '10-digit Indian mobile number (e.g., 9876543210). Importing it confirms the member has opted in to WhatsApp messages. Duplicate active mobiles are skipped.'],
     ['email', 'Optional', 'Email address for receipts and reminders.'],
     ['gender', 'Optional', 'Male, Female, or Other.'],
     ['dob', 'Optional', 'Date of birth in YYYY-MM-DD format (e.g., 1998-05-14).'],
@@ -201,6 +204,11 @@ export async function parseAndImportMembersExcel(
     price: number;
   }>;
   const planByName = new Map(plans.map((p) => [p.name.trim().toLowerCase(), p]));
+  const whatsappWelcomeTemplate = await NotificationTemplateModel.findOne({
+    template_key: 'welcome',
+    channel: 'whatsapp',
+    enabled: true,
+  }).lean();
 
   const todayIST = getTodayIST();
   let totalRows = 0;
@@ -315,7 +323,7 @@ export async function parseAndImportMembersExcel(
         dob,
         address,
         registration_date: regDate,
-        whatsapp_opt_in: false,
+        whatsapp_opt_in: true,
         notes,
       });
 
@@ -401,6 +409,27 @@ export async function parseAndImportMembersExcel(
         });
       }
 
+      if (whatsappWelcomeTemplate) {
+        const welcomeBody = interpolateTemplate(whatsappWelcomeTemplate.body, {
+          member_name: fullName,
+          member_id: memberId,
+          plan_name: planName,
+          expiry_date: expiryDate,
+        });
+        await sendWhatsAppMessage({
+          memberDbId: String(createdMember._id),
+          subscriptionId: String(createdSub._id),
+          mobile: cleanMobile,
+          optIn: true,
+          messageBody: welcomeBody,
+          metaTemplateName: whatsappWelcomeTemplate.meta_template_name,
+          templateParams: [fullName, memberId, planName, expiryDate],
+          type: 'welcome',
+          title: `WhatsApp Welcome (${memberId})`,
+          dedupeKey: `whatsapp:welcome:${String(createdSub._id)}`,
+          allowPaidTemplate: true,
+        });
+      }
 
     });
     importedCount += 1;

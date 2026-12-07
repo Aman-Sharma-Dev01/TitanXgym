@@ -39,7 +39,7 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
   const { drainDeliveries } = await import('../server/services/deliveryWorker.ts');
   const { runMarketing } = await import('../server/services/marketingService.ts');
   const { getTodayIST } = await import('../server/utils/time.ts');
-  const { NotificationModel, MemberModel, PaymentModel, BroadcastModel } = await import('../server/models/index.ts');
+  const { NotificationModel, NotificationTemplateModel, MemberModel, PaymentModel, BroadcastModel, DispatchGateModel, MessagingUsageModel, ServiceWindowModel, SubscriptionModel } = await import('../server/models/index.ts');
   assert.ok(await connectMongo());
   await Promise.all(Object.values(mongoose.models).map(model => model.init()));
   const app = createApp();
@@ -52,20 +52,28 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
   const realFetch = globalThis.fetch;
   const providerCalls = [];
   let category = 'UTILITY', rejectPayment = true, sending = false;
+  let rejectEmail = false;
   const contacts = new Set();
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input);
     if (url.origin === base) return realFetch(input, options);
     assert.ok(['api.resend.com','graph.facebook.com'].includes(url.hostname), 'Unexpected network destination');
     const body = options.body ? JSON.parse(options.body) : {};
-    providerCalls.push({ path: url.pathname, body });
+    providerCalls.push({ path: url.pathname, body, key: new Headers(options.headers).get('idempotency-key') });
     if (url.pathname.endsWith('/message_templates')) return Response.json({ data: [{ name: url.searchParams.get('name'), language: 'en', status: 'APPROVED', category }] });
     if (url.pathname.endsWith('/messages')) {
       assert.equal(body.type, 'template');
       if (rejectPayment) { rejectPayment = false; return Response.json({ error: { message: 'Rate limited' } }, { status: 429 }); }
       return Response.json({ messages: [{ id: 'wamid.' + providerCalls.length }] });
     }
-    if (url.pathname === '/emails') return Response.json({ id: 'email-' + providerCalls.length });
+    if (url.pathname === '/emails') {
+      if (rejectEmail) {
+        rejectEmail = false;
+        return Response.json({ name: 'rate_limit_exceeded', message: 'Slow down', statusCode: 429 },
+          { status: 429, headers: { 'retry-after': '120' } });
+      }
+      return Response.json({ id: 'email-' + providerCalls.length });
+    }
     if (url.pathname === '/contact-properties') return Response.json({ data: ['member_id','plan_name','pending_amount','expiry_date'].map(key=>({key})) });
     if (url.pathname === '/usage') return Response.json({ contacts: { used: 0, limit: 1000 }, emails: { daily: { limit: 100, used: 0 }, monthly: { limit: 3000, used: 0 } } });
     if (url.pathname === '/segments/segment/contacts') return Response.json({ data: [...contacts].map(email => ({ id: email, email })), has_more: false });
@@ -109,10 +117,16 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
     assert.equal(await NotificationModel.countDocuments(),count);
   });
   await t.test('utility-only dispatch, backoff, authenticated delivery receipts', async () => {
+    const inbound = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '5678' },
+      messages: [{ from: '919999999999', type: 'text', timestamp: String(Math.floor(Date.now() / 1000)) }] } }] }] });
+    const signed = await fetch(base + '/api/webhooks/whatsapp', { method: 'POST', body: inbound, headers: {
+      'Content-Type': 'application/json', 'x-hub-signature-256': 'sha256=' + createHmac('sha256','test-secret').update(inbound).digest('hex') } });
+    assert.equal(signed.status, 200);
     await drainDeliveries();
-    const waiting = await NotificationModel.findOne({channel:'whatsapp',status:'queued'});
+    const waiting = await NotificationModel.findOne({channel:'whatsapp',status:'queued',retry_count:1});
     assert.ok(waiting); assert.ok(waiting.due_at > new Date());
     await NotificationModel.updateOne({_id:waiting._id},{due_at:new Date(0)});
+    await DispatchGateModel.updateOne({_id:'whatsapp'},{next_at:new Date(0)});
     await drainDeliveries();
     const job = await NotificationModel.findById(waiting._id);
     assert.equal(job.status,'sent'); assert.equal(job.retry_count,2);
@@ -128,7 +142,10 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
     category='MARKETING';
     await api('admin/emergency-closure',{date:getTodayIST()});
     const before=providerCalls.filter(c=>c.path.endsWith('/messages')).length;
-    await drainDeliveries();
+    for (let i = 0; i < 6 && await NotificationModel.exists({type:'emergency_closure',status:'queued'}); i++) {
+      await DispatchGateModel.updateOne({_id:'whatsapp'},{next_at:new Date(0)});
+      await drainDeliveries();
+    }
     assert.equal(providerCalls.filter(c=>c.path.endsWith('/messages')).length,before);
     assert.equal((await NotificationModel.findOne({type:'emergency_closure'})).status,'failed');
   });
@@ -212,7 +229,7 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
     assert.equal(imported.body.importedCount,1,JSON.stringify(imported.body));
     assert.equal((await api('admin/import/members',{fileBase64})).body.skippedCount,1);
     const importedMember=await MemberModel.findOne({mobile:'8888888877'});
-    assert.equal(importedMember.whatsapp_opt_in,false);
+    assert.equal(importedMember.whatsapp_opt_in,true);
     assert.equal(await NotificationModel.countDocuments({member_db_id:importedMember._id,channel:'email'}),1);
     const csv=await fetch(base+'/api/admin/exports/download?type=payments&format=csv',{headers:{Authorization:'Bearer '+token}});
     assert.equal(csv.status,200); assert.match(await csv.text(),/Test Member/);
@@ -229,5 +246,269 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
   await t.test('logout revokes bearer session',async()=>{
     assert.equal((await api('auth/logout',{})).status,200);
     assert.equal((await api('admin/dashboard')).status,401);
+  });
+
+  await t.test('100 expiring memberships queue both channels and share dispatch slots across workers', async () => {
+    const { runDailyExpiryAndReminderJob } = await import('../server/services/schedulerService.ts');
+    const { reserveResendSubmission } = await import('../server/services/deliveryPolicy.ts');
+    category = 'UTILITY';
+    await SubscriptionModel.updateMany({}, { is_current: false });
+    await NotificationModel.deleteMany({ status: 'queued' });
+    await DispatchGateModel.deleteMany({});
+    await MessagingUsageModel.deleteMany({});
+    const today = getTodayIST();
+    const members = await MemberModel.insertMany(Array.from({ length: 100 }, (_, index) => ({
+      member_id: 'LOAD-' + index, full_name: 'Test ' + index, mobile: String(8000000000 + index),
+      email: 'load-' + index + '@example.test', registration_date: today, whatsapp_opt_in: true,
+    })));
+    await SubscriptionModel.insertMany(members.map(m => ({ member_db_id: m._id, plan_name: 'Gym',
+      start_date: today, expiry_date: today, total_fee: 100 })));
+    await ServiceWindowModel.insertMany(members.slice(0, 50).map(m => ({
+      _id: '5678:91' + m.mobile, expires: new Date(Date.now() + 3600000),
+    })));
+    const summary = await runDailyExpiryAndReminderJob(true);
+    assert.equal(summary.emailAttempted, 100);
+    assert.equal(summary.whatsappAttempted, 50);
+    await runDailyExpiryAndReminderJob(true);
+    assert.equal(await NotificationModel.countDocuments({ status: 'queued' }), 150);
+    const calls = path => providerCalls.filter(call => call.path.endsWith(path)).length;
+    const waBefore = calls('/messages'), emailBefore = calls('/emails');
+    await Promise.all(Array.from({ length: 4 }, () => drainDeliveries()));
+    await drainDeliveries();
+    assert.equal(calls('/messages') - waBefore, 1);
+    assert.equal(calls('/emails') - emailBefore, 1);
+    assert.equal(await NotificationModel.countDocuments({ status: 'queued' }), 148);
+
+    // A free window can close after enqueue. Verify the fallback is durable and unique.
+    await ServiceWindowModel.deleteMany({});
+    const nextWa = await NotificationModel.findOne({ channel: 'whatsapp', status: 'queued' }).sort({ due_at: 1, _id: 1 });
+    await DispatchGateModel.updateOne({ _id: 'whatsapp' }, { next_at: new Date(0) });
+    await drainDeliveries();
+    assert.equal(calls('/messages') - waBefore, 1);
+    assert.equal((await NotificationModel.findById(nextWa._id)).status, 'skipped');
+    assert.equal(await NotificationModel.countDocuments({ channel: 'email', member_db_id: nextWa.member_db_id, status: 'queued' }), 1);
+
+    process.env.RESEND_DAILY_LIMIT = '1';
+    await DispatchGateModel.updateOne({ _id: 'email' }, { next_at: new Date(0) });
+    await drainDeliveries();
+    const deferred = await NotificationModel.findOne({ channel: 'email', status: 'queued', error_message: /budget reached/ });
+    assert.ok(deferred.due_at > new Date());
+    assert.equal(deferred.retry_count, 0);
+    assert.equal(calls('/emails') - emailBefore, 1);
+    await NotificationModel.updateOne({ _id: deferred._id }, { valid_until: new Date(0) });
+    await drainDeliveries();
+    assert.equal((await NotificationModel.findById(deferred._id)).status, 'skipped');
+
+    process.env.RESEND_DAILY_LIMIT = '100';
+    for (let minute = 0; minute < 100 && await NotificationModel.exists({status: 'queued'}); minute++) {
+      // Advance only the persistent dispatch slots. HTTP and database logic run normally.
+      await DispatchGateModel.updateMany({ _id: { $in: ['email','whatsapp','resend-api'] } }, { next_at: new Date(0) });
+      await drainDeliveries();
+    }
+    assert.equal(await NotificationModel.countDocuments({status: 'queued'}), 0);
+    assert.equal(calls('/emails') - emailBefore, 99);
+    assert.equal(calls('/messages') - waBefore, 1);
+    const sent = await NotificationModel.find({ member_db_id: { $in: members.map(m => m._id) }, status: 'sent' }).lean();
+    assert.equal(new Set(sent.map(n => String(n.member_db_id))).size, 99);
+
+    // The same atomic budget is used by direct sends, jobs and concurrent replicas.
+    process.env.RESEND_DAILY_LIMIT = '3';
+    process.env.RESEND_MONTHLY_LIMIT = '4';
+    process.env.RESEND_PRIORITY_RESERVE = '1';
+    const reserve = (day, type = 'expiry_0d') => reserveResendSubmission(type, new Date(day + 'T12:00:00Z'));
+    const outcomes = await Promise.all(Array.from({ length: 20 }, () => reserve('2099-01-30')));
+    assert.equal(outcomes.filter(result => !result).length, 2);
+    assert.equal(await reserve('2099-01-30', 'password_reset'), undefined);
+    assert.equal((await reserve('2099-01-30', 'payment_receipt')).deferUntil.toISOString(), '2099-01-31T00:00:00.000Z');
+    assert.equal(await reserve('2099-01-31', 'payment_receipt'), undefined);
+    assert.equal((await reserve('2099-01-31')).deferUntil.toISOString(), '2099-02-01T00:00:00.000Z');
+    assert.equal(await reserve('2099-02-01'), undefined);
+  });
+  await t.test('provider cooldown covers direct mail and restart replays only idempotent submissions', async () => {
+    const { sendEmailMessage } = await import('../server/services/messagingService.ts');
+    process.env.RESEND_DAILY_LIMIT = '100';
+    process.env.RESEND_MONTHLY_LIMIT = '3000';
+    process.env.RESEND_PRIORITY_RESERVE = '0';
+    await MessagingUsageModel.deleteMany({});
+    await DispatchGateModel.deleteMany({});
+    const payload = { type: 'manual_reminder', title: 'Restart test', subject: 'Gym update', bodyText: 'Testing delivery',
+      toEmail: 'member@example.test', memberDbId: member.id, dedupeKey: 'recovery-test' };
+    await sendEmailMessage(payload);
+    rejectEmail = true;
+    await drainDeliveries();
+    const job = await NotificationModel.findOne({ dedupe_key: payload.dedupeKey });
+    assert.equal(job.status, 'queued');
+    assert.equal(job.retry_count, 0);
+    assert.ok(job.due_at.getTime() >= Date.now() + 115000);
+    const before = providerCalls.filter(call => call.path === '/emails').length;
+    const direct = await sendEmailMessage({ ...payload, dedupeKey: undefined, type: 'integration_test' });
+    assert.equal(direct.status, 'deferred');
+    await drainDeliveries();
+    assert.equal(providerCalls.filter(call => call.path === '/emails').length, before);
+    await DispatchGateModel.deleteMany({});
+    const interrupted = { status: 'sending', retry_count: 1, attempted_at: new Date(Date.now() - 310000) };
+    await NotificationModel.updateOne({ _id: job._id }, { ...interrupted, delivery_provider: 'resend',
+      replay_until: new Date(Date.now() + 3600000) });
+    await NotificationModel.create({ ...interrupted, channel: 'whatsapp', type: 'payment_receipt',
+      title: 'Interrupted Meta submission', message: 'Test', dedupe_key: 'meta-recovery' });
+    const waBefore = providerCalls.filter(call => call.path.endsWith('/messages')).length;
+    await drainDeliveries();
+    assert.equal((await NotificationModel.findById(job._id)).status, 'sent');
+    assert.equal(providerCalls.filter(call => call.path === '/emails').at(-1).key, payload.dedupeKey);
+    assert.equal((await NotificationModel.findOne({ dedupe_key: 'meta-recovery' })).status, 'unconfirmed');
+    assert.equal(providerCalls.filter(call => call.path.endsWith('/messages')).length, waBefore);
+  });
+  await t.test('queued reminders from before the upgrade respect a prior delivery on the other channel', async () => {
+    const { sendEmailMessage } = await import('../server/services/messagingService.ts');
+    const subscription = await SubscriptionModel.findOne({is_current: true});
+    const recipient = await MemberModel.findById(subscription.member_db_id);
+    const suffix = 'expiry_0d:' + subscription._id + ':' + subscription.expiry_date;
+    await NotificationModel.deleteMany({ dedupe_key: { $in: ['email:' + suffix, 'whatsapp:' + suffix] } });
+    await NotificationModel.create({ channel: 'whatsapp', type: 'expiry_0d', title: 'Previous reminder',
+      message: 'Test', status: 'delivered', dedupe_key: 'whatsapp:' + suffix });
+    await sendEmailMessage({ type: 'expiry_0d', memberDbId: String(recipient._id), subscriptionId: String(subscription._id),
+      toEmail: recipient.email, subject: 'Expiry', bodyText: 'Gym expiry', title: 'Expiry', dedupeKey: 'email:' + suffix });
+    await DispatchGateModel.updateOne({ _id: 'email' }, { next_at: new Date(0) });
+    const before = providerCalls.length;
+    await drainDeliveries();
+    assert.equal((await NotificationModel.findOne({dedupe_key: 'email:' + suffix})).status, 'skipped');
+    assert.equal(providerCalls.length, before);
+  });
+
+  await t.test('150 opted-in members get both paced seven-day reminders within provider quotas', async t => {
+    const { runDailyExpiryAndReminderJob } = await import('../server/services/schedulerService.ts');
+    const { queueOverview } = await import('../server/services/deliveryPolicy.ts');
+    const { addDuration } = await import('../server/utils/time.ts');
+    const prior = process.env.WHATSAPP_ALLOW_PAID_TEMPLATES;
+    const priorDaily = process.env.RESEND_DAILY_LIMIT;
+    const priorMonthly = process.env.RESEND_MONTHLY_LIMIT;
+    process.env.WHATSAPP_ALLOW_PAID_TEMPLATES = 'true';
+    process.env.RESEND_DAILY_LIMIT = '100';
+    process.env.RESEND_MONTHLY_LIMIT = '3000';
+    t.after(() => {
+      if (prior === undefined) delete process.env.WHATSAPP_ALLOW_PAID_TEMPLATES;
+      else process.env.WHATSAPP_ALLOW_PAID_TEMPLATES = prior;
+      if (priorDaily === undefined) delete process.env.RESEND_DAILY_LIMIT;
+      else process.env.RESEND_DAILY_LIMIT = priorDaily;
+      if (priorMonthly === undefined) delete process.env.RESEND_MONTHLY_LIMIT;
+      else process.env.RESEND_MONTHLY_LIMIT = priorMonthly;
+    });
+    await NotificationModel.deleteMany({ status: 'queued' });
+    await DispatchGateModel.deleteMany({});
+    await MessagingUsageModel.deleteMany({});
+    await SubscriptionModel.updateMany({}, { is_current: false });
+    const today = getTodayIST();
+    const expiry = addDuration(today, 7, 'days');
+    const members = await MemberModel.insertMany(Array.from({ length: 150 }, (_, i) => ({
+      member_id: 'WEEK-' + i, full_name: 'Member ' + i, mobile: String(7000000000 + i),
+      email: 'week-' + i + '@example.test', registration_date: today, whatsapp_opt_in: true,
+    })));
+    await SubscriptionModel.insertMany(members.map(m => ({ member_db_id: m._id, plan_name: 'Gym',
+      start_date: today, expiry_date: expiry, total_fee: 100 })));
+    const summary = await runDailyExpiryAndReminderJob(true);
+    assert.equal(summary.whatsappAttempted, 150);
+    assert.equal(summary.emailAttempted, 150);
+    assert.equal((await runDailyExpiryAndReminderJob(true)).whatsappAttempted, 0);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'email', status: 'queued' }), 150);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'whatsapp', status: 'queued' }), 150);
+
+    const before = providerCalls.length;
+    for (let minute = 0; minute < 150; minute++) {
+      await DispatchGateModel.updateMany({ _id: { $in: ['email', 'whatsapp', 'resend-api'] } }, { next_at: new Date(0) });
+      await drainDeliveries();
+    }
+    const calls = providerCalls.slice(before).filter(c => c.path.endsWith('/messages'));
+    assert.equal(calls.length, 150);
+    assert.deepEqual(new Set(calls.map(c => c.body.to)), new Set(members.map(m => '91' + m.mobile)));
+    assert.ok(calls.every(c => c.body.type === 'template' && c.body.template.components[0].parameters[2].text === '7'));
+    assert.equal(providerCalls.slice(before).filter(c => c.path === '/emails').length, 100);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'email', status: 'queued' }), 50);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'whatsapp', status: 'sent' }), 150);
+
+    const delayedEmail = await NotificationModel.findOne({ type: 'expiry_7d', channel: 'email', status: 'queued' }).select('+payload');
+    const lateExpiry = addDuration(today, 6, 'days');
+    await SubscriptionModel.updateOne({ _id: delayedEmail.subscription_id }, { $set: { expiry_date: lateExpiry } });
+    await NotificationModel.updateOne({ _id: delayedEmail._id }, { $set: {
+      'payload.dedupeKey': 'scheduled:email:expiry_7d:' + delayedEmail.subscription_id + ':' + lateExpiry,
+      valid_until: new Date(Date.now() + 3600000),
+      due_at: new Date(0),
+    } });
+    await NotificationModel.updateMany({ type: 'expiry_7d', channel: 'email', status: 'queued' }, { $set: { due_at: new Date(0) } });
+    const usageId = 'resend:' + new Date().toISOString().slice(0, 7);
+    const yesterdayUtc = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    await MessagingUsageModel.updateOne({ _id: usageId }, { $set: { day: yesterdayUtc, daily: 100 } });
+    for (let minute = 0; minute < 50; minute++) {
+      await DispatchGateModel.updateMany({ _id: { $in: ['email', 'resend-api'] } }, { next_at: new Date(0) });
+      await drainDeliveries();
+    }
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'email', status: 'queued' }), 0);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'email', status: 'sent' }), 150);
+    assert.equal((await queueOverview()).resend.daily, 50);
+    assert.equal((await queueOverview()).resend.monthly, 150);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expiry_7d', channel: 'whatsapp', status: 'sent' }), 150);
+  });
+
+  await t.test('imports queue WhatsApp welcomes and expired members can be reminded again by an owner', async () => {
+    const ExcelJS = (await import('exceljs')).default;
+    const { addDuration } = await import('../server/utils/time.ts');
+    const { parseAndImportMembersExcel } = await import('../server/services/importService.ts');
+    const { runDailyExpiryAndReminderJob } = await import('../server/services/schedulerService.ts');
+    await SubscriptionModel.updateMany({}, { is_current: false });
+    await NotificationModel.deleteMany({ status: 'queued' });
+    await DispatchGateModel.deleteMany({});
+    category = 'UTILITY';
+    await NotificationTemplateModel.updateOne({ template_key: 'welcome', channel: 'whatsapp' },
+      { $set: { meta_template_name: 'titanx_welcome' } });
+    await NotificationTemplateModel.updateOne({ template_key: 'expired_1d', channel: 'whatsapp' },
+      { $set: { meta_template_name: 'titanx_expired_yesterday' } });
+    await NotificationTemplateModel.updateOne({ template_key: 'expired_renewal', channel: 'whatsapp' },
+      { $set: { meta_template_name: 'titanx_expired_renewal' } });
+
+    const today = getTodayIST();
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Members Import');
+    sheet.addRow(['full_name', 'mobile', 'email', 'plan_name', 'start_date', 'expiry_date', 'total_fee', 'amount_paid']);
+    sheet.addRow(['Imported Yesterday', '7111111111', 'yesterday@example.test', 'Monthly', today, addDuration(today, -1, 'days'), 100, 100]);
+    sheet.addRow(['Imported Last Month', '7222222222', 'lastmonth@example.test', 'Monthly', today, addDuration(today, -30, 'days'), 100, 100]);
+    const imported = await parseAndImportMembersExcel(Buffer.from(await workbook.xlsx.writeBuffer()), 'owner@example.test');
+    assert.equal(imported.importedCount, 2);
+    assert.equal(await MemberModel.countDocuments({ mobile: { $in: ['7111111111', '7222222222'] }, whatsapp_opt_in: true }), 2);
+    assert.equal(await NotificationModel.countDocuments({ type: 'welcome', channel: 'whatsapp', status: 'queued' }), 2);
+
+    const daily = await runDailyExpiryAndReminderJob(true);
+    assert.equal(daily.whatsappAttempted, 1);
+    assert.equal(daily.emailAttempted, 1);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expired_1d', channel: 'whatsapp', status: 'queued' }), 1);
+    assert.equal(await NotificationModel.countDocuments({ type: 'expired_1d', channel: 'email', status: 'queued' }), 1);
+
+    const login = await api('auth/login', { email: 'owner@example.test', password: 'testing-12345' });
+    assert.equal(login.status, 200);
+    token = login.body.token;
+    const before = providerCalls.length;
+    const manual = await api('admin/reminders/expired', {});
+    assert.equal(manual.status, 202);
+    assert.equal(manual.body.scanned, 2);
+    assert.equal(manual.body.whatsappQueued, 2);
+    assert.equal(manual.body.emailQueued, 2);
+    const duplicate = await api('admin/reminders/expired', {});
+    assert.equal(duplicate.body.whatsappQueued, 0);
+    assert.equal(duplicate.body.emailQueued, 0);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await DispatchGateModel.updateMany({ _id: { $in: ['email', 'whatsapp', 'resend-api'] } }, { next_at: new Date(0) });
+      await drainDeliveries();
+    }
+    category = 'MARKETING';
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await DispatchGateModel.updateMany({ _id: { $in: ['email', 'whatsapp', 'resend-api'] } }, { next_at: new Date(0) });
+      await drainDeliveries();
+    }
+    const sends = providerCalls.slice(before);
+    const whatsappSends = sends.filter(call => call.path.endsWith('/messages'));
+    assert.equal(whatsappSends.length, 5);
+    assert.equal(whatsappSends.filter(call => call.body.template.name === 'titanx_welcome').length, 2);
+    assert.equal(whatsappSends.filter(call => call.body.template.name === 'titanx_expired_yesterday').length, 1);
+    assert.equal(whatsappSends.filter(call => call.body.template.name === 'titanx_expired_renewal').length, 2);
+    assert.equal(sends.filter(call => call.path === '/emails').length, 5);
   });
 });
