@@ -4,6 +4,11 @@ import { CheckCircle2, Mail, MessageCircle, Save, Shield, UserPlus } from 'lucid
 import { apiFetch, setInMemoryToken } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import type { GymSettings } from '../../types/gym';
+import {
+  invalidateManualWhatsAppConfig,
+  loadManualWhatsAppConfig,
+  type ManualWhatsAppTemplate,
+} from '../../lib/manualWhatsApp';
 
 export const SettingsPage: React.FC = () => {
   const { user } = useAuth();
@@ -29,6 +34,9 @@ export const SettingsPage: React.FC = () => {
     Array<{ run_date_ist: string; status: string; summary: string; ran_at: string }>
   >([]);
   const [staff, setStaff] = useState<Array<{ id: string; name: string; email: string; role: string }>>([]);
+  const [manualTemplates, setManualTemplates] = useState<ManualWhatsAppTemplate[]>([]);
+  const [savingWhatsAppMode, setSavingWhatsAppMode] = useState(false);
+  const [savingTemplateKey, setSavingTemplateKey] = useState<string | null>(null);
 
   const [closureDate, setClosureDate] = useState('');
   const [testEmailAddr, setTestEmailAddr] = useState('');
@@ -37,18 +45,22 @@ export const SettingsPage: React.FC = () => {
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const loadSettings = useCallback(async () => {
-    const res = await apiFetch<{
-      settings: GymSettings;
-      whatsappStatus: typeof waStatus;
-      emailStatus: typeof emailStatus;
-      inquiries: typeof inquiries;
-      schedulerRuns: typeof schedulerRuns;
-    }>('/api/admin/settings');
+    const [res, manualConfig] = await Promise.all([
+      apiFetch<{
+        settings: GymSettings;
+        whatsappStatus: typeof waStatus;
+        emailStatus: typeof emailStatus;
+        inquiries: typeof inquiries;
+        schedulerRuns: typeof schedulerRuns;
+      }>('/api/admin/settings'),
+      loadManualWhatsAppConfig(),
+    ]);
     setSettings(res.settings);
     setWaStatus(res.whatsappStatus);
     setEmailStatus(res.emailStatus);
     setInquiries(res.inquiries);
     setSchedulerRuns(res.schedulerRuns);
+    setManualTemplates(manualConfig.templates);
 
     if (user?.role === 'owner') {
       const staffRes = await apiFetch<{ staff: typeof staff }>('/api/auth/staff').catch(() => ({ staff: [] }));
@@ -73,6 +85,44 @@ export const SettingsPage: React.FC = () => {
       await loadSettings();
     } catch (err) {
       setToast({ ok: false, msg: err instanceof Error ? err.message : 'Failed to save settings' });
+    }
+  };
+
+  const handleWhatsAppModeChange = async (mode: NonNullable<GymSettings['whatsapp_messaging_mode']>) => {
+    if (!settings || user?.role !== 'owner' || savingWhatsAppMode) return;
+    setSavingWhatsAppMode(true);
+    setToast(null);
+    try {
+      await apiFetch('/api/admin/manual-whatsapp/mode', {
+        method: 'PUT',
+        body: JSON.stringify({ mode }),
+      });
+      setSettings({ ...settings, whatsapp_messaging_mode: mode });
+      invalidateManualWhatsAppConfig();
+      setToast({ ok: true, msg: `WhatsApp mode changed to ${mode.replace('_', ' ')}.` });
+    } catch (err) {
+      setToast({ ok: false, msg: err instanceof Error ? err.message : 'Unable to change WhatsApp mode.' });
+    } finally {
+      setSavingWhatsAppMode(false);
+    }
+  };
+
+  const handleSaveManualTemplate = async (template: ManualWhatsAppTemplate) => {
+    if (user?.role !== 'owner' || savingTemplateKey) return;
+    setSavingTemplateKey(template.key);
+    setToast(null);
+    try {
+      const result = await apiFetch<{ template: ManualWhatsAppTemplate }>(
+        `/api/admin/manual-whatsapp/templates/${template.key}`,
+        { method: 'PUT', body: JSON.stringify({ body: template.body }) },
+      );
+      setManualTemplates((items) => items.map((item) => item.key === template.key ? result.template : item));
+      invalidateManualWhatsAppConfig();
+      setToast({ ok: true, msg: `${template.name} template saved.` });
+    } catch (err) {
+      setToast({ ok: false, msg: err instanceof Error ? err.message : 'Unable to save the message template.' });
+    } finally {
+      setSavingTemplateKey(null);
     }
   };
 
@@ -299,18 +349,37 @@ export const SettingsPage: React.FC = () => {
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <div className="flex items-center gap-2 font-display text-lg font-semibold uppercase text-white">
               <MessageCircle className="h-5 w-5 text-emerald-400" />
-              WhatsApp Business Cloud API
+              WhatsApp Messaging
             </div>
             <span
               className={`text-xs font-semibold ${
-                waStatus?.configured ? 'text-emerald-400' : 'text-amber-300'
+                settings.whatsapp_messaging_mode === 'disabled' ? 'text-[#A0A0A0]' : 'text-emerald-400'
               }`}
             >
-              {waStatus?.configured ? 'Configured' : 'Not Configured'}
+              {settings.whatsapp_messaging_mode === 'disabled' ? 'Disabled' :
+                settings.whatsapp_messaging_mode === 'manual' ? 'Manual Mode Active' :
+                  waStatus?.configured ? 'Cloud API Configured' : 'Cloud API Not Configured'}
             </span>
           </div>
 
           <div className="space-y-2 text-xs text-[#A0A0A0]">
+            <label className="block text-xs font-medium text-[#A0A0A0]" htmlFor="whatsapp-messaging-mode">
+              Messaging Mode
+            </label>
+            <select
+              id="whatsapp-messaging-mode"
+              value={settings.whatsapp_messaging_mode || 'manual'}
+              disabled={user?.role !== 'owner' || savingWhatsAppMode}
+              onChange={(event) => void handleWhatsAppModeChange(event.target.value as NonNullable<GymSettings['whatsapp_messaging_mode']>)}
+              className="w-full rounded-md border border-white/10 bg-[#080808] px-3 py-2 text-sm text-white disabled:opacity-50"
+            >
+              <option value="manual">Manual WhatsApp Messaging (default)</option>
+              <option value="automatic">Automatic WhatsApp Cloud API</option>
+              <option value="disabled">Disabled</option>
+            </select>
+            <p className="pb-2 text-[11px] leading-relaxed">
+              Manual mode pauses automatic WhatsApp dispatch only. Email reminders continue normally. Only an owner can change this setting.
+            </p>
             <div className="flex justify-between">
               <span>API Version</span>
               <span className="font-mono-tabular text-white">{waStatus?.apiVersion}</span>
@@ -403,6 +472,50 @@ export const SettingsPage: React.FC = () => {
           </AsyncForm>
         </div>
       </div>
+
+      <section className="rounded-lg border border-white/10 bg-[#151515] p-6">
+        <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold uppercase text-white">Manual WhatsApp Templates</h2>
+            <p className="mt-1 text-xs text-[#A0A0A0]">
+              Edit the messages used by Click-to-Chat. Use placeholders such as {'{{member_name}}'}, {'{{plan_name}}'} and {'{{expiry_date}}'}.
+            </p>
+          </div>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {manualTemplates.map((template) => (
+            <div key={template.key} className="space-y-2 rounded-md border border-white/10 bg-[#101010] p-4">
+              <label htmlFor={`manual-template-${template.key}`} className="block text-sm font-semibold text-white">
+                {template.name}
+              </label>
+              <textarea
+                id={`manual-template-${template.key}`}
+                value={template.body}
+                maxLength={4096}
+                rows={5}
+                disabled={user?.role !== 'owner'}
+                onChange={(event) => setManualTemplates((items) => items.map((item) =>
+                  item.key === template.key ? { ...item, body: event.target.value } : item))}
+                className="w-full resize-y rounded border border-white/10 bg-[#080808] px-3 py-2 text-sm leading-relaxed text-white disabled:opacity-60"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#A0A0A0]">{template.body.length}/4096 characters</span>
+                {user?.role === 'owner' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveManualTemplate(template)}
+                    disabled={savingTemplateKey !== null}
+                    className="inline-flex items-center gap-1.5 rounded bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#EF1717] disabled:opacity-50"
+                  >
+                    <Save className="h-3 w-3" />
+                    {savingTemplateKey === template.key ? 'Saving…' : 'Save Template'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* 3. Password & Role Management */}
       <div className="grid gap-6 lg:grid-cols-2">

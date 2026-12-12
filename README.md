@@ -10,7 +10,7 @@ Full-stack web application and PWA for **TITAN X – Faridabad's Home of Strengt
 - **Member & Subscription Lifecycle**: Auto-generated `TX0001` IDs, duplicate mobile validation, unlimited configurable membership plans, date-driven subscription statuses (`Active`, `Expiring Soon`, `Expired`, `Pending Payment`, `Suspended`), and full renewal workflow preserving historical records.
 - **Payments & Receipts**: Full and partial manual payment recording (Cash, UPI, Bank Transfer, Other), automatic outstanding dues tracking, and downloadable/printable receipts.
 - **Manual Attendance (Biometric-Ready V1)**: Check-in/check-out with duplicate protection and `device_integrations` schema ready for future Hikvision ISAPI terminals.
-- **Automated Reminders & Notifications**: Daily `Asia/Kolkata` scheduler (default 9:00 AM IST) with missed-run recovery, Meta WhatsApp Business Cloud API integration, webhook status tracking, `wa.me` fallback links, and Resend email delivery.
+- **Automated Reminders & Notifications**: Daily `Asia/Kolkata` scheduler (default 9:00 AM IST) with missed-run recovery, switchable Meta WhatsApp Business Cloud API delivery, manual WhatsApp Click-to-Chat, webhook status tracking, and Resend email delivery.
 - **Excel & CSV Exports**: Filtered `.xlsx` (ExcelJS) and `.csv` downloads across all 10 report datasets.
 - **Installable PWA**: Web App Manifest, Workbox service worker, offline indicator, and in-app install button.
 
@@ -58,9 +58,15 @@ Full-stack web application and PWA for **TITAN X – Faridabad's Home of Strengt
 | `RESEND_WEBHOOK_SECRET` / `RESEND_SEGMENT_ID` | Signing secret for delivery events and dedicated marketing segment for opt-in campaigns |
 | `SCHEDULER_SECRET` | Optional bearer token for an external scheduler calling `POST /api/jobs/notifications` |
 
+## Manual WhatsApp Messaging
+
+Open **Admin → Settings → WhatsApp Messaging Mode**. **Manual WhatsApp Messaging** is the default and pauses automatic WhatsApp Cloud API dispatch without interrupting email reminders. Member, subscription, renewal, pending-payment, and payment-history actions open an editable, consent-checked Click-to-Chat preview; an admin must press **Send** in WhatsApp. The manual activity history is stored separately from Cloud API delivery logs. An admin can mark an activity **Manually Confirmed Sent** only after sending it.
+
+The owner can edit the eight manual message templates in **Admin → Settings → Manual WhatsApp Templates**. The expired-membership renewal template is available only for members whose current membership has expired. To resume automated delivery, select **Automatic WhatsApp Cloud API**; this uses the existing Cloud API credentials and approved Meta templates. Selecting **Disabled** blocks both manual and automatic WhatsApp actions. WhatsApp actions require member WhatsApp opt-in and a valid phone number.
+
 ## Reminder delivery
 
-The daily check runs after the configured reminder hour in India. It records an in-app alert and queues separate WhatsApp and Resend reminders. It sends a membership-expired reminder the day after expiry; an owner can also click **Remind Expired Members** to send a renewal reminder to expired members, at most once per calendar month per subscription. Expiry reminders and imported-member WhatsApp welcomes use paid, approved Meta templates when the member has opted in. The import workflow treats a supplied valid mobile number as that opt-in; only import numbers for members who actually consented. Configure and approve the `welcome`, `expired_1d`, and `expired_renewal` templates in Meta and the admin template editor before importing or sending.
+The daily check runs after the configured reminder hour in India. In Automatic mode, it records an in-app alert and queues separate WhatsApp and Resend reminders. It sends a membership-expired reminder the day after expiry; an owner can also click **Remind Expired Members** to send a renewal reminder to expired members, at most once per calendar month per subscription. Expiry reminders and imported-member WhatsApp welcomes use paid, approved Meta templates when the member has opted in. The import workflow treats a supplied valid mobile number as that opt-in; only import numbers for members who actually consented. Configure and approve the `welcome`, `expired_1d`, and `expired_renewal` templates in Meta and the admin template editor before importing or sending.
 
 WhatsApp pricing depends on the recipient's country, the approved template category, and Meta's current rate card and exemptions. The welcome and expiry flows are explicitly allowed to use paid templates; check Meta's current pricing before enabling them, since Meta may charge per delivered message and taxes or provider fees may also apply. Meta determines the approved category, and promotional renewal content may be categorized as marketing. [Meta pricing rules and rate cards](https://developers.facebook.com/docs/whatsapp/pricing/)
 
@@ -74,7 +80,7 @@ Open **Admin → Notifications → WhatsApp & Email Logs** for queue counts, loc
 
 ## Database Architecture
 
-The application connects to **MongoDB** via **Mongoose** (`MONGODB_URI`) and maintains indexed collections for `admins`, `members`, `membership_plans`, `subscriptions`, `payments`, `attendance`, `notifications`, `notification_templates`, `gym_settings`, `device_integrations`, `contact_inquiries`, `scheduler_runs`, and atomic `counters` (`TX0001`, receipt numbers).
+The application connects to **MongoDB** via **Mongoose** (`MONGODB_URI`) and maintains indexed collections for `admins`, `members`, `membership_plans`, `subscriptions`, `payments`, `attendance`, `notifications`, `notification_templates`, `manual_whatsapp_templates`, `manual_whatsapp_activities`, `gym_settings`, `device_integrations`, `contact_inquiries`, `scheduler_runs`, and atomic `counters` (`TX0001`, receipt numbers).
 
 ## Production Build & Deployment
 

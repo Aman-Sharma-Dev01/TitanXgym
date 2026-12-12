@@ -5,6 +5,7 @@ import { isMongoConnected } from '../db/mongo.ts';
 import { DispatchGateModel, GymSettingsModel, NotificationModel } from '../models/index.ts';
 import { deliveryPriority, pauseChannel, pauseResendRequests, reserveResendRequest, reserveResendSubmission, retryDelay, type Delivery } from './deliveryPolicy.ts';
 import { formatReadableDate } from '../utils/time.ts';
+import { getWhatsAppMessagingMode, type WhatsAppMessagingMode } from './whatsappMode.ts';
 
 export function escapeHtml(text: string): string {
   return text
@@ -156,6 +157,8 @@ export const utilityEvents = new Set([
 
 export async function sendWhatsAppMessage(params: WhatsAppJob) {
   if (!params.optIn || !utilityEvents.has(params.type)) return { ok: false, status: 'skipped' };
+  const mode: WhatsAppMessagingMode = await getWhatsAppMessagingMode();
+  if (mode !== 'automatic') return { ok: false, status: 'skipped', reason: `WhatsApp automation is ${mode}.` };
   return enqueue('whatsapp', params, params.messageBody);
 }
 

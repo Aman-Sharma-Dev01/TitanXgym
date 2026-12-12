@@ -17,7 +17,9 @@ import {
   formatINR,
   getTodayISTClient,
 } from '../../lib/api';
+import { normalizeClickToChatPhone } from '../../lib/manualWhatsApp';
 import { StatusLabel } from '../../components/StatusBadge';
+import { ManualWhatsAppAction } from '../../components/ManualWhatsAppAction';
 import type {
   MemberRecord,
   MembershipPlan,
@@ -25,6 +27,16 @@ import type {
   PaymentRecord,
   SubscriptionRecord,
 } from '../../types/gym';
+
+interface ManualWhatsAppHistoryItem {
+  id: string;
+  message_type: string;
+  message_body: string;
+  admin_name: string;
+  messaging_mode: 'manual' | 'automatic';
+  status: 'whatsapp_opened' | 'manually_confirmed_sent';
+  created_at: string;
+}
 
 export const MemberProfilePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -37,7 +49,15 @@ export const MemberProfilePage: React.FC = () => {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'subscriptions' | 'payments' | 'notifications'>('subscriptions');
+  const [activeTab, setActiveTab] = useState<'subscriptions' | 'payments' | 'notifications' | 'whatsapp'>('subscriptions');
+  const [manualWhatsAppHistory, setManualWhatsAppHistory] = useState<ManualWhatsAppHistoryItem[]>([]);
+  const [manualHistoryError, setManualHistoryError] = useState('');
+  const [renewalWhatsApp, setRenewalWhatsApp] = useState<{
+    planName: string;
+    startDate: string;
+    expiryDate: string;
+    paymentAmount: number;
+  } | null>(null);
 
   const [toast, setToast] = useState<{ ok: boolean; msg: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
@@ -88,7 +108,7 @@ export const MemberProfilePage: React.FC = () => {
     setLoadError('');
     setLoading(true);
     try {
-      const [profileRes, plansRes] = await Promise.all([
+      const [profileRes, plansRes, manualHistoryRes] = await Promise.all([
         apiFetch<{
           member: MemberRecord;
           subscriptions: SubscriptionRecord[];
@@ -96,12 +116,20 @@ export const MemberProfilePage: React.FC = () => {
           notifications: NotificationRecord[];
         }>(`/api/admin/members/${id}`),
         apiFetch<{ plans: MembershipPlan[] }>('/api/admin/plans'),
+        apiFetch<{ activities: ManualWhatsAppHistoryItem[] }>(
+          `/api/admin/manual-whatsapp/history?memberDbId=${encodeURIComponent(id)}&limit=100`,
+        ).then((value) => ({ value, error: '' })).catch((error: unknown) => ({
+          value: { activities: [] as ManualWhatsAppHistoryItem[] },
+          error: error instanceof Error ? error.message : 'Unable to load manual WhatsApp history.',
+        })),
       ]);
       if (generation !== requestGeneration.current) return;
       setMember(profileRes.member);
       setSubscriptions(profileRes.subscriptions);
       setPayments(profileRes.payments);
       setNotifications(profileRes.notifications);
+      setManualWhatsAppHistory(manualHistoryRes.value.activities);
+      setManualHistoryError(manualHistoryRes.error);
       setPlans(plansRes.plans.filter((p) => p.is_active));
 
       setEditForm({
@@ -128,6 +156,7 @@ export const MemberProfilePage: React.FC = () => {
   }, [loadProfile]);
 
   const currentSub = subscriptions.find((s) => s.is_current === 1) || subscriptions[0];
+  const normalizedMemberPhone = member ? normalizeClickToChatPhone(member.mobile) : null;
 
   const openRenewModal = () => {
     const defaultStart =
@@ -199,6 +228,12 @@ export const MemberProfilePage: React.FC = () => {
       });
       setRenewOpen(false);
       setToast({ ok: true, msg: 'Subscription renewed successfully. History preserved.' });
+      setRenewalWhatsApp({
+        planName: renewForm.plan_name,
+        startDate: renewForm.start_date,
+        expiryDate: renewForm.expiry_date,
+        paymentAmount: Number(renewForm.amount_paid || 0),
+      });
       await loadProfile();
     } catch (err) {
       setToast({ ok: false, msg: err instanceof Error ? err.message : 'Renewal failed' });
@@ -275,6 +310,28 @@ export const MemberProfilePage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+            <ManualWhatsAppAction
+              compact={false}
+              recipient={{
+                member_db_id: member.id,
+                member_id: member.member_id,
+                full_name: member.full_name,
+                mobile: member.mobile,
+                whatsapp_opt_in: member.whatsapp_opt_in,
+              }}
+              context={{
+                plan_name: currentSub?.plan_name,
+                expiry_date: currentSub?.expiry_date,
+                days_remaining: currentSub?.days_remaining,
+                pending_amount: currentSub?.pending_amount,
+                subscription_id: currentSub?.id,
+              }}
+              isExpiredMember={currentSub?.computed_status === 'Expired'}
+              defaultTemplate={currentSub?.computed_status === 'Expired' ? 'expired_renewal' :
+                currentSub?.computed_status === 'Expiring Soon' ? 'expiry_soon' :
+                  currentSub && currentSub.pending_amount > 0 ? 'pending_payment' : 'welcome'}
+              onActivityChanged={() => void loadProfile()}
+            />
           <button
             type="button"
             onClick={openRenewModal}
@@ -324,6 +381,38 @@ export const MemberProfilePage: React.FC = () => {
         </div>
       )}
 
+      {renewalWhatsApp && (
+        <div className="flex flex-col gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-sm text-white">
+            Renewal saved.
+            <p className="mt-1 text-xs text-[#A0A0A0]">Prepare an optional manual WhatsApp confirmation.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <ManualWhatsAppAction
+              compact={false}
+              recipient={{
+                member_db_id: member.id,
+                member_id: member.member_id,
+                full_name: member.full_name,
+                mobile: member.mobile,
+                whatsapp_opt_in: member.whatsapp_opt_in,
+              }}
+              context={{
+                plan_name: renewalWhatsApp.planName,
+                renewal_date: renewalWhatsApp.startDate,
+                expiry_date: renewalWhatsApp.expiryDate,
+                payment_amount: renewalWhatsApp.paymentAmount,
+              }}
+              defaultTemplate="renewal_confirmation"
+              onActivityChanged={() => void loadProfile()}
+            />
+            <button type="button" onClick={() => setRenewalWhatsApp(null)} className="rounded border border-white/15 px-3 py-2 text-xs text-[#A0A0A0]">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Profile Summary Grid */}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="rounded-lg border border-white/10 bg-[#151515] p-6 space-y-3 text-sm">
@@ -332,7 +421,9 @@ export const MemberProfilePage: React.FC = () => {
           </h2>
           <div className="flex justify-between">
             <span className="text-[#A0A0A0]">Mobile</span>
-            <span className="font-mono-tabular text-white">+91 {member.mobile}</span>
+            <span className="font-mono-tabular text-white">
+              {normalizedMemberPhone ? `+${normalizedMemberPhone}` : member.mobile || '—'}
+            </span>
           </div>
           <div className="flex justify-between">
             <span className="text-[#A0A0A0]">Email</span>
@@ -441,6 +532,7 @@ export const MemberProfilePage: React.FC = () => {
             { key: 'subscriptions', label: `Subscriptions (${subscriptions.length})` },
             { key: 'payments', label: `Payments (${payments.length})` },
             { key: 'notifications', label: `Reminders Log (${notifications.length})` },
+            { key: 'whatsapp', label: `Manual WhatsApp (${manualWhatsAppHistory.length})` },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -469,6 +561,7 @@ export const MemberProfilePage: React.FC = () => {
                   <th className="py-2.5 pr-4 text-right">Paid</th>
                   <th className="py-2.5 pr-4 text-right">Pending</th>
                   <th className="py-2.5">Status</th>
+                  <th className="py-2.5">Message</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
@@ -487,6 +580,29 @@ export const MemberProfilePage: React.FC = () => {
                     </td>
                     <td className="py-3">
                       <StatusLabel status={(s as unknown as { status: string }).status} />
+                    </td>
+                    <td className="py-3">
+                      <ManualWhatsAppAction
+                        recipient={{
+                          member_db_id: member.id,
+                          member_id: member.member_id,
+                          full_name: member.full_name,
+                          mobile: member.mobile,
+                          whatsapp_opt_in: member.whatsapp_opt_in,
+                        }}
+                        context={{
+                          plan_name: s.plan_name,
+                          expiry_date: s.expiry_date,
+                          days_remaining: s.days_remaining,
+                          pending_amount: s.pending_amount,
+                          subscription_id: s.id,
+                        }}
+                        isExpiredMember={Boolean(s.is_current && s.computed_status === 'Expired')}
+                        defaultTemplate={s.is_current && s.computed_status === 'Expired' ? 'expired_renewal' :
+                          s.computed_status === 'Expiring Soon' ? 'expiry_soon' :
+                            s.pending_amount > 0 ? 'pending_payment' : 'custom'}
+                        onActivityChanged={() => void loadProfile()}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -507,6 +623,7 @@ export const MemberProfilePage: React.FC = () => {
                     <th className="py-2.5 pr-4">Method</th>
                     <th className="py-2.5 pr-4">Reference</th>
                     <th className="py-2.5 text-right">Amount</th>
+                    <th className="py-2.5 text-right">WhatsApp</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
@@ -519,6 +636,28 @@ export const MemberProfilePage: React.FC = () => {
                       <td className="py-3 pr-4 font-mono-tabular text-xs text-[#A0A0A0]">{p.reference_id || '—'}</td>
                       <td className="py-3 text-right font-mono-tabular text-xs font-semibold text-white">
                         {formatINR(p.amount)}
+                      </td>
+                      <td className="py-3 text-right">
+                        <ManualWhatsAppAction
+                          recipient={{
+                            member_db_id: member.id,
+                            member_id: member.member_id,
+                            full_name: member.full_name,
+                            mobile: member.mobile,
+                            whatsapp_opt_in: member.whatsapp_opt_in,
+                          }}
+                          context={{
+                            plan_name: p.plan_name,
+                            expiry_date: p.expiry_date,
+                            payment_amount: p.amount,
+                            payment_date: p.payment_date,
+                            receipt_number: p.receipt_number,
+                            subscription_id: p.subscription_id,
+                            payment_id: p.id,
+                          }}
+                          defaultTemplate="payment_confirmation"
+                          onActivityChanged={() => void loadProfile()}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -547,6 +686,46 @@ export const MemberProfilePage: React.FC = () => {
                       <td className="py-3 pr-4 text-xs text-white">{n.title}</td>
                       <td className="py-3 pr-4 text-xs capitalize text-[#D4D4D4]">{n.status}</td>
                       <td className="py-3 text-xs text-[#A0A0A0]">{n.error_message || n.external_message_id || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )
+          )}
+
+          {activeTab === 'whatsapp' && (
+            manualHistoryError ? (
+              <p role="alert" className="py-6 text-center text-sm text-red-300">{manualHistoryError}</p>
+            ) : manualWhatsAppHistory.length === 0 ? (
+              <p className="py-6 text-center text-sm text-[#A0A0A0]">No manual WhatsApp activity recorded.</p>
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-white/10 text-xs text-[#A0A0A0]">
+                    <th className="py-2.5 pr-4">Type / Message</th>
+                    <th className="py-2.5 pr-4">Admin</th>
+                    <th className="py-2.5 pr-4">Mode</th>
+                    <th className="py-2.5 pr-4">Status</th>
+                    <th className="py-2.5">Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {manualWhatsAppHistory.map((item) => (
+                    <tr key={item.id}>
+                      <td className="max-w-sm py-3 pr-4 text-xs text-white">
+                        <div className="font-semibold">{item.message_type.replaceAll('_', ' ')}</div>
+                        <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-[#A0A0A0]" title={item.message_body}>
+                          {item.message_body}
+                        </p>
+                      </td>
+                      <td className="py-3 pr-4 text-xs text-[#D4D4D4]">{item.admin_name}</td>
+                      <td className="py-3 pr-4 text-xs capitalize text-[#D4D4D4]">{item.messaging_mode}</td>
+                      <td className="py-3 pr-4 text-xs text-[#D4D4D4]">
+                        {item.status === 'manually_confirmed_sent' ? 'Manually Confirmed Sent' : 'WhatsApp Opened'}
+                      </td>
+                      <td className="py-3 text-xs text-[#A0A0A0]">
+                        {new Date(item.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

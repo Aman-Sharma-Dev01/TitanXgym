@@ -10,6 +10,7 @@ export interface GymSettings {
   currency: string;
   timezone: string;
   reminder_hour_ist?: number;
+  whatsapp_messaging_mode?: 'manual' | 'automatic' | 'disabled';
   whatsapp_api_version?: string;
   whatsapp_phone_number_id?: string | null;
   whatsapp_waba_id?: string | null;
@@ -109,6 +110,8 @@ export interface PaymentRecord {
   mobile: string;
   email?: string | null;
   plan_name: string;
+  expiry_date?: string | null;
+  whatsapp_opt_in?: boolean;
   total_fee?: number;
   pending_amount?: number;
 }

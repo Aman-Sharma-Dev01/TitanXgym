@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Download, Eye, FileSpreadsheet, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { apiDownload, apiFetch, formatDateIN, formatINR } from '../../lib/api';
 import { StatusLabel } from '../../components/StatusBadge';
+import { ManualWhatsAppAction } from '../../components/ManualWhatsAppAction';
 import type { MemberRecord } from '../../types/gym';
 
 export const MembersPage: React.FC = () => {
@@ -222,6 +223,26 @@ export const MembersPage: React.FC = () => {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-2">
+                      <ManualWhatsAppAction
+                        recipient={{
+                          member_db_id: m.id,
+                          member_id: m.member_id,
+                          full_name: m.full_name,
+                          mobile: m.mobile,
+                          whatsapp_opt_in: m.whatsapp_opt_in,
+                        }}
+                        context={{
+                          plan_name: m.plan_name,
+                          expiry_date: m.expiry_date,
+                          days_remaining: m.days_remaining,
+                          pending_amount: m.pending_amount,
+                          subscription_id: m.subscription_id,
+                        }}
+                        isExpiredMember={m.computed_status === 'Expired'}
+                        defaultTemplate={m.has_pending_payment ? 'pending_payment' :
+                          m.computed_status === 'Expired' ? 'expired_renewal' :
+                            m.computed_status === 'Expiring Soon' ? 'expiry_soon' : 'welcome'}
+                      />
                       <Link
                         to={`/admin/members/${m.id}`}
                         className="rounded border border-white/15 p-1.5 text-[#A0A0A0] hover:border-white/35 hover:text-white"

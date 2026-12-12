@@ -4,6 +4,7 @@ import { DispatchGateModel, GymSettingsModel, MemberModel, NotificationModel, No
 import { getTodayIST } from '../utils/time.ts';
 import { deliverEmail, getEmailConfigStatus, normalizeIndianPhone, sendEmailMessage, utilityEvents, type EmailJob, type WhatsAppJob } from './messagingService.ts';
 import { hasServiceWindow, messagingLimits, recordWhatsAppAttempt, retryDelay, type Channel, type Delivery } from './deliveryPolicy.ts';
+import { getWhatsAppMessagingMode } from './whatsappMode.ts';
 
 function expiryReminderIsStale(expiryDate: string, reminderOffset: number, today: string) {
   const daysRemaining = (Date.parse(expiryDate) - Date.parse(today)) / 86400000;
@@ -14,6 +15,9 @@ function expiryReminderIsStale(expiryDate: string, reminderOffset: number, today
 }
 
 async function deliverUtility(job: WhatsAppJob, callback: string): Promise<Delivery> {
+  if (await getWhatsAppMessagingMode() !== 'automatic') {
+    return { ok: false, status: 'skipped', error: 'Automatic WhatsApp delivery is disabled by the messaging mode.' };
+  }
   if (!utilityEvents.has(job.type)) return { ok: false, status: 'skipped' };
   const tpl = await NotificationTemplateModel.findOne({ template_key: job.type, channel: 'whatsapp', enabled: true }).lean();
   if (!tpl?.meta_template_name) return { ok: false, status: 'skipped', error: 'Utility template disabled or missing.' };
@@ -31,6 +35,9 @@ async function deliverUtility(job: WhatsAppJob, callback: string): Promise<Deliv
   const root = 'https://graph.facebook.com/' + encodeURIComponent(version);
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
   const query = new URLSearchParams({ name: tpl.meta_template_name, fields: 'name,status,category,language' });
+  if (await getWhatsAppMessagingMode() !== 'automatic') {
+    return { ok: false, status: 'skipped', error: 'Automatic WhatsApp delivery is disabled by the messaging mode.' };
+  }
   const meta = await fetch(root + '/' + encodeURIComponent(waba) + '/message_templates?' + query, { headers, signal: AbortSignal.timeout(10000) });
   if (!meta.ok) return { ok: false, status: 'failed', error: 'Meta template lookup returned ' + meta.status,
     retryAfter: meta.status >= 500 || meta.status === 429 ? retryDelay(meta.headers.get('retry-after')) : undefined,
@@ -42,6 +49,9 @@ async function deliverUtility(job: WhatsAppJob, callback: string): Promise<Deliv
   if (!templates?.some(t => t.name === tpl.meta_template_name && allowedCategories.includes(t.category) &&
       t.status === 'APPROVED' && t.language === language)) {
     return { ok: false, status: 'failed', error: 'The selected language requires an approved Meta template in an allowed category.' };
+  }
+  if (await getWhatsAppMessagingMode() !== 'automatic') {
+    return { ok: false, status: 'skipped', error: 'Automatic WhatsApp delivery is disabled by the messaging mode.' };
   }
   await recordWhatsAppAttempt();
   try {
@@ -66,6 +76,7 @@ async function deliverUtility(job: WhatsAppJob, callback: string): Promise<Deliv
 }
 
 async function drainChannel(channel: Channel) {
+  if (channel === 'whatsapp' && await getWhatsAppMessagingMode() !== 'automatic') return;
   const now = new Date();
   const owner = randomUUID();
   await DispatchGateModel.updateOne({ _id: channel }, { $setOnInsert: { next_at: new Date(0) } }, { upsert: true });
@@ -180,5 +191,9 @@ export async function drainDeliveries() {
   // Release jobs deferred by the previous local cap. Provider retry times stay in effect.
   await NotificationModel.updateMany({ channel: 'whatsapp', status: 'queued', error_message: 'whatsapp daily sending budget reached.' },
     { $set: { due_at: now, error_message: null } });
-  await Promise.all([drainChannel('whatsapp'), drainChannel('email')]);
+  const whatsappMode = await getWhatsAppMessagingMode();
+  await Promise.all([
+    whatsappMode === 'automatic' ? drainChannel('whatsapp') : Promise.resolve(),
+    drainChannel('email'),
+  ]);
 }

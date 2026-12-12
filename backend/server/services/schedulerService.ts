@@ -17,6 +17,7 @@ import {
   sendEmailMessage,
   sendWhatsAppMessage,
 } from './messagingService.ts';
+import { normalizeWhatsAppMessagingMode } from './whatsappMode.ts';
 
 let cronTask: ReturnType<typeof cron.schedule> | null = null;
 let isRunning = false;
@@ -78,9 +79,13 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
 
     const emailConfig = await getEmailConfigStatus();
     const resendConfigured = emailConfig.configured && emailConfig.provider === 'resend';
-    const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).select('whatsapp_phone_number_id whatsapp_waba_id').lean();
+    const settings = await GymSettingsModel.findOne({ singleton_key: 'default' })
+      .select('whatsapp_phone_number_id whatsapp_waba_id whatsapp_messaging_mode')
+      .lean();
     const phone = process.env.WHATSAPP_PHONE_NUMBER_ID || settings?.whatsapp_phone_number_id;
-    const waConfigured = phone && process.env.WHATSAPP_ACCESS_TOKEN && (process.env.WHATSAPP_WABA_ID || settings?.whatsapp_waba_id);
+    const messagingMode = normalizeWhatsAppMessagingMode(settings?.whatsapp_messaging_mode);
+    const waConfigured = messagingMode === 'automatic' && phone && process.env.WHATSAPP_ACCESS_TOKEN &&
+      (process.env.WHATSAPP_WABA_ID || settings?.whatsapp_waba_id);
     const validUntil = new Date(addDuration(todayIST, 1, 'days') + 'T00:00:00+05:30');
     for await (const raw of subs) {
       const mem = raw.member_db_id as Record<string, unknown> | null;
@@ -165,7 +170,7 @@ export async function runDailyExpiryAndReminderJob(forceManual = false): Promise
         memberDbId, subscriptionId: subId, validUntil: emailValidUntil, type, dedupeKey: emailDedupeKey, toEmail: email,
         subject: interpolateTemplate(mail.subject || 'TITAN X Membership Reminder', ctx),
         bodyText: interpolateTemplate(mail.body, ctx), title: `Email Reminder (${memberId})` } : undefined;
-      const wa = matching.find(t => t.channel === 'whatsapp' && t.meta_template_name);
+      const wa = waConfigured ? matching.find(t => t.channel === 'whatsapp' && t.meta_template_name) : undefined;
       const canUseWhatsApp = wa && optIn && waConfigured;
       if (wa && optIn && waConfigured && !canUseWhatsApp) {
         await NotificationModel.updateOne({ dedupe_key: whatsappDedupeKey }, { $setOnInsert: {

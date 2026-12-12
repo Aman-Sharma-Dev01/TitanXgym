@@ -18,6 +18,7 @@ import {
   getTodayISTClient,
 } from '../../lib/api';
 import { StatusLabel } from '../../components/StatusBadge';
+import { ManualWhatsAppAction } from '../../components/ManualWhatsAppAction';
 import type { MembershipPlan, SubscriptionRecord } from '../../types/gym';
 
 export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: string }> = ({
@@ -58,6 +59,13 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
   });
 
   const [payTarget, setPayTarget] = useState<SubscriptionRecord | null>(null);
+  const [renewalWhatsApp, setRenewalWhatsApp] = useState<{
+    subscription: SubscriptionRecord;
+    planName: string;
+    startDate: string;
+    expiryDate: string;
+    paymentAmount: number;
+  } | null>(null);
   const [payForm, setPayForm] = useState({
     amount: '',
     payment_method: 'Cash',
@@ -157,6 +165,13 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
         payment_method: renewForm.payment_method,
       }),
     });
+    setRenewalWhatsApp({
+      subscription: renewTarget,
+      planName: renewForm.plan_name,
+      startDate: renewForm.start_date,
+      expiryDate: renewForm.expiry_date,
+      paymentAmount: Number(renewForm.amount_paid || 0),
+    });
     setRenewTarget(null);
     setToast({ ok: true, msg: `Renewed membership for ${renewTarget.full_name}.` });
     await loadData();
@@ -230,6 +245,37 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
           }`}
         >
           {toast.msg}
+        </div>
+      )}
+
+      {renewalWhatsApp && (
+        <div className="flex flex-col gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-sm text-white">
+            Renewal saved for {renewalWhatsApp.subscription.full_name}.
+            <p className="mt-1 text-xs text-[#A0A0A0]">Prepare an optional manual renewal confirmation.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <ManualWhatsAppAction
+              compact={false}
+              recipient={{
+                member_db_id: renewalWhatsApp.subscription.member_db_id,
+                member_id: renewalWhatsApp.subscription.member_id,
+                full_name: renewalWhatsApp.subscription.full_name,
+                mobile: renewalWhatsApp.subscription.mobile,
+                whatsapp_opt_in: renewalWhatsApp.subscription.whatsapp_opt_in,
+              }}
+              context={{
+                plan_name: renewalWhatsApp.planName,
+                renewal_date: renewalWhatsApp.startDate,
+                expiry_date: renewalWhatsApp.expiryDate,
+                payment_amount: renewalWhatsApp.paymentAmount,
+              }}
+              defaultTemplate="renewal_confirmation"
+            />
+            <button type="button" onClick={() => setRenewalWhatsApp(null)} className="rounded border border-white/15 px-3 py-2 text-xs text-[#A0A0A0]">
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -369,6 +415,26 @@ export const SubscriptionsPage: React.FC<{ defaultStatus?: string; pageTitle?: s
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1.5">
+                      <ManualWhatsAppAction
+                        recipient={{
+                          member_db_id: s.member_db_id,
+                          member_id: s.member_id,
+                          full_name: s.full_name,
+                          mobile: s.mobile,
+                          whatsapp_opt_in: s.whatsapp_opt_in,
+                        }}
+                        context={{
+                          plan_name: s.plan_name,
+                          expiry_date: s.expiry_date,
+                          days_remaining: s.days_remaining,
+                          pending_amount: s.pending_amount,
+                          subscription_id: s.id,
+                        }}
+                        isExpiredMember={Boolean(s.is_current && s.computed_status === 'Expired')}
+                        defaultTemplate={s.pending_amount > 0 ? 'pending_payment' :
+                          s.is_current && s.computed_status === 'Expired' ? 'expired_renewal' :
+                            s.computed_status === 'Expiring Soon' ? 'expiry_soon' : 'custom'}
+                      />
                       <Link
                         to={`/admin/members/${s.member_db_id}`}
                         className="rounded border border-white/15 p-1.5 text-[#A0A0A0] hover:text-white"

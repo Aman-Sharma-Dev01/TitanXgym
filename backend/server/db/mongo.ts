@@ -3,8 +3,10 @@ import {
   CounterModel,
   DeviceIntegrationModel,
   GymSettingsModel,
+  ManualWhatsAppTemplateModel,
   NotificationTemplateModel,
 } from '../models/index.ts';
+import { manualWhatsAppTemplateDefaults } from '../services/manualWhatsAppDefaults.ts';
 
 mongoose.set('transactionAsyncLocalStorage', true);
 let lastConnectionError: string | null = null;
@@ -80,8 +82,27 @@ async function seedDefaults(): Promise<void> {
       currency: 'INR',
       timezone: 'Asia/Kolkata',
       reminder_hour_ist: 9,
+      whatsapp_messaging_mode: 'manual',
       whatsapp_api_version: 'v21.0',
   } }, { upsert: true });
+
+  await Promise.all(manualWhatsAppTemplateDefaults.map((template) =>
+    ManualWhatsAppTemplateModel.updateOne(
+      { key: template.key },
+      { $setOnInsert: template },
+      { upsert: true },
+    ),
+  ));
+  const expiredRenewalTemplate = manualWhatsAppTemplateDefaults.find((template) => template.key === 'expired_renewal');
+  if (expiredRenewalTemplate) {
+    await ManualWhatsAppTemplateModel.updateOne(
+      {
+        key: expiredRenewalTemplate.key,
+        body: 'Hello {{member_name}},\n\nOur records show that your {{plan_name}} membership at {{gym_name}} expired on {{expiry_date}}. We would be pleased to help you renew so you can continue your training. Please contact us at {{gym_contact}} or visit the front desk.\n\nWe look forward to welcoming you back,\n{{gym_name}}',
+      },
+      { $set: { body: expiredRenewalTemplate.body } },
+    );
+  }
 
   const defaultTemplates = [
     { template_key: 'emergency_closure', name: 'Emergency gym closure', channel: 'whatsapp', days_offset: null,

@@ -39,7 +39,7 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
   const { drainDeliveries } = await import('../server/services/deliveryWorker.ts');
   const { runMarketing } = await import('../server/services/marketingService.ts');
   const { getTodayIST } = await import('../server/utils/time.ts');
-  const { NotificationModel, NotificationTemplateModel, MemberModel, PaymentModel, BroadcastModel, DispatchGateModel, MessagingUsageModel, ServiceWindowModel, SubscriptionModel } = await import('../server/models/index.ts');
+  const { NotificationModel, NotificationTemplateModel, MemberModel, PaymentModel, BroadcastModel, DispatchGateModel, MessagingUsageModel, ServiceWindowModel, SubscriptionModel, ManualWhatsAppActivityModel } = await import('../server/models/index.ts');
   assert.ok(await connectMongo());
   await Promise.all(Object.values(mongoose.models).map(model => model.init()));
   const app = createApp();
@@ -115,6 +115,127 @@ test('isolated replica-set portal', { skip: !process.env.TEST_MONGOD }, async t 
     const count = await NotificationModel.countDocuments();
     await api('admin/reminders/run-daily',{});
     assert.equal(await NotificationModel.countDocuments(),count);
+  });
+  await t.test('manual WhatsApp mode stores consent-checked activity without Cloud API dispatch', async () => {
+    const config = await api('admin/manual-whatsapp/config');
+    assert.equal(config.status, 200);
+    assert.equal(config.body.mode, 'manual');
+    assert.equal(config.body.templates.length, 8);
+    assert.ok(config.body.templates.some((template) => template.key === 'expired_renewal'));
+    assert.equal(await NotificationModel.countDocuments({ channel: 'whatsapp', status: 'queued' }), 0);
+    assert.ok(await NotificationModel.exists({ channel: 'email', member_db_id: member.id }));
+    const { sendWhatsAppMessage } = await import('../server/services/messagingService.ts');
+    const { drainDeliveries } = await import('../server/services/deliveryWorker.ts');
+    const graphCallsBefore = providerCalls.filter((call) => call.path.endsWith('/messages')).length;
+    const dispatch = await sendWhatsAppMessage({
+      memberDbId: member.id,
+      mobile: '9999999999',
+      optIn: true,
+      messageBody: 'Test message',
+      templateParams: [],
+      type: 'welcome',
+      title: 'Manual mode test',
+      dedupeKey: 'manual-mode-no-cloud',
+    });
+    assert.equal(dispatch.status, 'skipped');
+    assert.equal(await NotificationModel.countDocuments({ dedupe_key: 'manual-mode-no-cloud' }), 0);
+    const emailCallsBefore = providerCalls.filter((call) => call.path === '/emails').length;
+    const pausedJob = await NotificationModel.create({
+      type: 'welcome',
+      channel: 'whatsapp',
+      member_db_id: member.id,
+      title: 'Paused automatic job',
+      message: 'Should remain paused',
+      status: 'queued',
+      due_at: new Date(0),
+      dedupe_key: 'paused-manual-mode-job',
+      payload: { type: 'welcome' },
+    });
+    await drainDeliveries();
+    assert.equal((await NotificationModel.findById(pausedJob._id)).status, 'queued');
+    assert.equal(providerCalls.filter((call) => call.path.endsWith('/messages')).length, graphCallsBefore);
+    assert.ok(providerCalls.filter((call) => call.path === '/emails').length > emailCallsBefore);
+
+    await MemberModel.updateOne({ _id: member.id }, { $set: { whatsapp_opt_in: false } });
+    const noConsent = await api('admin/manual-whatsapp/history', {
+      member_db_id: member.id,
+      phone_number: '919999999999',
+      message_type: 'custom',
+      message_body: 'Consent must be checked',
+    });
+    assert.equal(noConsent.status, 403);
+    await MemberModel.updateOne({ _id: member.id }, { $set: { whatsapp_opt_in: true } });
+    const currentSubscription = await SubscriptionModel.findOne({ member_db_id: member.id, is_current: true }).lean();
+    assert.ok(currentSubscription);
+    const notExpired = await api('admin/manual-whatsapp/history', {
+      member_db_id: member.id,
+      subscription_id: String(currentSubscription._id),
+      phone_number: '919999999999',
+      message_type: 'expired_renewal',
+      message_body: 'Please renew your expired membership.',
+    });
+    assert.equal(notExpired.status, 409);
+    await SubscriptionModel.updateOne(
+      { _id: currentSubscription._id },
+      { $set: { expiry_date: '2000-01-01' } },
+    );
+    const expiredOnly = await api('admin/manual-whatsapp/history', {
+      member_db_id: member.id,
+      subscription_id: String(currentSubscription._id),
+      phone_number: '919999999999',
+      message_type: 'expired_renewal',
+      message_body: 'Please renew your expired membership.',
+    });
+    assert.equal(expiredOnly.status, 201);
+    await SubscriptionModel.updateOne(
+      { _id: currentSubscription._id },
+      { $set: { expiry_date: currentSubscription.expiry_date } },
+    );
+
+    const opened = await api('admin/manual-whatsapp/history', {
+      member_db_id: member.id,
+      phone_number: '919999999999',
+      message_type: 'custom',
+      message_body: 'Hello Test Member',
+    });
+    assert.equal(opened.status, 201);
+    assert.equal(opened.body.activity.status, 'whatsapp_opened');
+    assert.equal(opened.body.activity.messaging_mode, 'manual');
+
+    const confirmed = await api(
+      `admin/manual-whatsapp/history/${opened.body.activity.id}/confirm`,
+      {},
+      'manual-history-confirm',
+    );
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.body.status, 'manually_confirmed_sent');
+    assert.equal(await ManualWhatsAppActivityModel.countDocuments({ status: 'manually_confirmed_sent' }), 1);
+
+    const disabled = await api(
+      'admin/manual-whatsapp/mode',
+      { mode: 'disabled' },
+      'manual-mode-disable',
+      'PUT',
+    );
+    assert.equal(disabled.status, 200);
+    assert.equal((await NotificationModel.findById(pausedJob._id)).status, 'skipped');
+    const blocked = await api('admin/manual-whatsapp/history', {
+      member_db_id: member.id,
+      phone_number: '919999999999',
+      message_type: 'custom',
+      message_body: 'Should be rejected',
+    });
+    assert.equal(blocked.status, 409);
+
+    const enabled = await api(
+      'admin/manual-whatsapp/mode',
+      { mode: 'automatic' },
+      'manual-mode-enable-auto',
+      'PUT',
+    );
+    assert.equal(enabled.status, 200);
+    assert.equal(enabled.body.mode, 'automatic');
+    assert.equal((await NotificationModel.findById(pausedJob._id)).status, 'skipped');
   });
   await t.test('utility-only dispatch, backoff, authenticated delivery receipts', async () => {
     const inbound = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: '5678' },

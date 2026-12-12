@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Plus, Printer, Search, X } from 'lucide-react';
 import { apiFetch, formatDateIN, formatINR, getTodayISTClient } from '../../lib/api';
 import type { PaymentRecord, SubscriptionRecord } from '../../types/gym';
+import { ManualWhatsAppAction } from '../../components/ManualWhatsAppAction';
 
 export const PaymentsPage: React.FC = () => {
   const todayIST = getTodayISTClient();
@@ -333,7 +334,7 @@ export const PaymentsPage: React.FC = () => {
                 <th className="px-4 py-3.5">Plan</th>
                 <th className="px-4 py-3.5">Method</th>
                 <th className="px-4 py-3.5 text-right">Amount</th>
-                <th className="px-4 py-3.5 text-right">Receipt</th>
+                <th className="px-4 py-3.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
@@ -358,14 +359,35 @@ export const PaymentsPage: React.FC = () => {
                     {formatINR(p.amount)}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setReceiptTarget(p)}
-                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2.5 py-1 text-xs text-white hover:border-[#EF1717]"
-                    >
-                      <Printer className="h-3 w-3" />
-                      Receipt
-                    </button>
+                    <div className="flex items-center justify-end gap-2">
+                      <ManualWhatsAppAction
+                        recipient={{
+                          member_db_id: p.member_db_id,
+                          member_id: p.member_id,
+                          full_name: p.full_name,
+                          mobile: p.mobile,
+                          whatsapp_opt_in: Boolean(p.whatsapp_opt_in),
+                        }}
+                        context={{
+                          plan_name: p.plan_name,
+                          expiry_date: p.expiry_date,
+                          payment_amount: p.amount,
+                          payment_date: p.payment_date,
+                          receipt_number: p.receipt_number,
+                          subscription_id: p.subscription_id,
+                          payment_id: p.id,
+                        }}
+                        defaultTemplate="payment_confirmation"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setReceiptTarget(p)}
+                        className="inline-flex items-center gap-1 rounded border border-white/15 px-2.5 py-1 text-xs text-white hover:border-[#EF1717]"
+                      >
+                        <Printer className="h-3 w-3" />
+                        Receipt
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

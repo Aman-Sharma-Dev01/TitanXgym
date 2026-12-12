@@ -15,6 +15,8 @@ import {
   ContactInquiryModel,
   DeviceIntegrationModel,
   GymSettingsModel,
+  ManualWhatsAppActivityModel,
+  ManualWhatsAppTemplateModel,
   MemberModel,
   MembershipPlanModel,
   NotificationModel,
@@ -50,6 +52,27 @@ import { runDailyExpiryAndReminderJob } from '../services/schedulerService.ts';
 import { queueOverview } from '../services/deliveryPolicy.ts';
 import { generatePaymentReceiptPdf } from '../services/receiptService.ts';
 import { addDuration, computeSubscriptionState, getTodayIST } from '../utils/time.ts';
+import { manualWhatsAppTemplateDefaults } from '../services/manualWhatsAppDefaults.ts';
+import {
+  normalizeWhatsAppMessagingMode,
+  normalizeWhatsAppPhone,
+  type WhatsAppMessagingMode,
+} from '../services/whatsappMode.ts';
+
+const manualWhatsAppMessageTypes = [
+  'welcome',
+  'expiry_soon',
+  'expired',
+  'expired_renewal',
+  'renewal_confirmation',
+  'payment_confirmation',
+  'pending_payment',
+  'custom',
+] as const;
+
+function isManualWhatsAppMessageType(value: unknown): value is (typeof manualWhatsAppMessageTypes)[number] {
+  return typeof value === 'string' && manualWhatsAppMessageTypes.includes(value as (typeof manualWhatsAppMessageTypes)[number]);
+}
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth);
@@ -464,6 +487,7 @@ adminRouter.get('/members/:id', route(async (req, res) => {
       reference_id: p.reference_id,
       notes: p.notes,
       plan_name: sub?.plan_name || '—',
+      expiry_date: sub?.expiry_date ? String(sub.expiry_date) : null,
     };
   });
 
@@ -1275,6 +1299,8 @@ adminRouter.get('/payments', route(async (req, res) => {
         mobile: String(mem.mobile),
         email: mem.email ? String(mem.email) : null,
         plan_name: String(sub?.plan_name || '—'),
+        expiry_date: sub?.expiry_date ? String(sub.expiry_date) : null,
+        whatsapp_opt_in: Boolean(mem.whatsapp_opt_in),
       };
     });
 
@@ -2016,6 +2042,237 @@ adminRouter.get('/exports/download', route(async (req, res) => {
   res.send(buffer);
 }));
 
+adminRouter.get('/manual-whatsapp/config', route(async (_req, res) => {
+  const [settings, templates] = await Promise.all([
+    GymSettingsModel.findOne({ singleton_key: 'default' }).lean(),
+    ManualWhatsAppTemplateModel.find().sort({ key: 1 }).lean(),
+  ]);
+  const byKey = new Map(templates.map((template) => [template.key, template]));
+  res.json({
+    mode: normalizeWhatsAppMessagingMode(settings?.whatsapp_messaging_mode),
+    branding: {
+      gym_name: settings?.gym_name || 'TITAN X',
+      tagline: settings?.tagline || '',
+      contact_number: settings?.contact_number || '',
+      address: settings?.address || '',
+    },
+    templates: manualWhatsAppTemplateDefaults.map((fallback) => {
+      const saved = byKey.get(fallback.key);
+      return {
+        key: fallback.key,
+        name: saved?.name || fallback.name,
+        body: saved?.body || fallback.body,
+      };
+    }),
+  });
+}));
+
+adminRouter.put('/manual-whatsapp/mode', requireRole('owner'), mutation(async (req, res) => {
+  const requestedMode = (req.body as Record<string, unknown>).mode;
+  if (!['manual', 'automatic', 'disabled'].includes(String(requestedMode))) {
+    res.status(400).json({ error: 'Choose manual, automatic, or disabled WhatsApp messaging.' });
+    return;
+  }
+  const mode = requestedMode as WhatsAppMessagingMode;
+  await GymSettingsModel.updateOne(
+    { singleton_key: 'default' },
+    { $set: { whatsapp_messaging_mode: mode } },
+    { upsert: true },
+  );
+  if (mode !== 'automatic') {
+    await NotificationModel.updateMany(
+      { channel: 'whatsapp', status: 'queued' },
+      {
+        $set: { status: 'skipped', error_message: 'Automatic WhatsApp dispatch paused by the messaging mode.' },
+        $unset: { payload: 1 },
+      },
+    );
+  }
+  res.json({ ok: true, mode });
+}));
+
+adminRouter.put('/manual-whatsapp/templates/:key', requireRole('owner'), mutation(async (req, res) => {
+  const key = String(req.params.key);
+  const fallback = manualWhatsAppTemplateDefaults.find((template) => template.key === key);
+  const body = (req.body as Record<string, unknown>).body;
+  if (!fallback || typeof body !== 'string' || !body.trim() || body.length > 4096) {
+    res.status(400).json({ error: 'Enter a message template of 1–4096 characters.' });
+    return;
+  }
+  const template = await ManualWhatsAppTemplateModel.findOneAndUpdate(
+    { key },
+    { $set: { name: fallback.name, body: body.trim() } },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  ).lean();
+  res.json({ template: { key, name: template?.name || fallback.name, body: template?.body || body.trim() } });
+}));
+
+adminRouter.get('/manual-whatsapp/history', route(async (req, res) => {
+  const memberDbId = String(req.query.memberDbId || '');
+  if (memberDbId && !isValidObjectId(memberDbId)) {
+    res.status(400).json({ error: 'Invalid member reference.' });
+    return;
+  }
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+  const filter = memberDbId ? { member_db_id: memberDbId } : {};
+  const activities = await ManualWhatsAppActivityModel.find(filter)
+    .populate('admin_id', 'name email')
+    .sort({ created_at: -1 })
+    .limit(limit)
+    .lean();
+  res.json({
+    activities: activities.map((activity) => {
+      const admin = activity.admin_id as unknown as { _id: unknown; name: string; email: string } | null;
+      return {
+        ...activity,
+        id: String(activity._id),
+        member_db_id: String(activity.member_db_id),
+        admin_id: admin ? String(admin._id) : String(activity.admin_id || ''),
+        admin_name: admin?.name || 'Admin account unavailable',
+      };
+    }),
+  });
+}));
+
+adminRouter.post('/manual-whatsapp/history', mutation(async (req: AuthenticatedRequest, res) => {
+  const body = req.body as Record<string, unknown>;
+  const memberDbId = String(body.member_db_id || '');
+  const messageBody = typeof body.message_body === 'string' ? body.message_body.trim() : '';
+  if (!isValidObjectId(memberDbId) || !isManualWhatsAppMessageType(body.message_type) ||
+      !messageBody || messageBody.length > 4096) {
+    res.status(400).json({ error: 'A valid member, message type, and message (up to 4096 characters) are required.' });
+    return;
+  }
+  if (!req.admin?.id || !isValidObjectId(req.admin.id)) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const [member, settings] = await Promise.all([
+    MemberModel.findOne({ _id: memberDbId, deleted_at: null })
+      .select('member_id full_name mobile whatsapp_opt_in')
+      .lean(),
+    GymSettingsModel.findOne({ singleton_key: 'default' }).select('whatsapp_messaging_mode').lean(),
+  ]);
+  if (!member) {
+    res.status(404).json({ error: 'Member not found.' });
+    return;
+  }
+  if (!member.whatsapp_opt_in) {
+    res.status(403).json({ error: 'This member has not opted in to WhatsApp messages.' });
+    return;
+  }
+  const phone = normalizeWhatsAppPhone(String(member.mobile || ''));
+  if (!phone) {
+    res.status(400).json({ error: 'This member does not have a valid WhatsApp phone number.' });
+    return;
+  }
+  if (normalizeWhatsAppPhone(String(body.phone_number || '')) !== phone) {
+    res.status(409).json({ error: 'The member phone number changed. Refresh the member details and try again.' });
+    return;
+  }
+  const mode = normalizeWhatsAppMessagingMode(settings?.whatsapp_messaging_mode);
+  if (mode === 'disabled') {
+    res.status(409).json({ error: 'WhatsApp messaging is disabled in System Settings.' });
+    return;
+  }
+
+  let subscriptionId: string | null = null;
+  if (body.subscription_id) {
+    const requestedId = String(body.subscription_id);
+    if (!isValidObjectId(requestedId) ||
+        !await SubscriptionModel.exists({ _id: requestedId, member_db_id: memberDbId })) {
+      res.status(400).json({ error: 'The subscription does not belong to this member.' });
+      return;
+    }
+    subscriptionId = requestedId;
+  }
+  if (body.message_type === 'expired_renewal') {
+    if (!subscriptionId) {
+      res.status(400).json({ error: 'An expired current membership is required for this message.' });
+      return;
+    }
+    const expiredSubscription = await SubscriptionModel.findOne({
+      _id: subscriptionId,
+      member_db_id: memberDbId,
+      is_current: true,
+      expiry_date: { $lt: getTodayIST() },
+      status_override: { $ne: 'suspended' },
+    }).select('_id').lean();
+    if (!expiredSubscription) {
+      res.status(409).json({ error: 'This renewal reminder is only available for members with an expired current membership.' });
+      return;
+    }
+  }
+  let paymentId: string | null = null;
+  if (body.payment_id) {
+    const requestedId = String(body.payment_id);
+    if (!isValidObjectId(requestedId) ||
+        !await PaymentModel.exists({ _id: requestedId, member_db_id: memberDbId })) {
+      res.status(400).json({ error: 'The payment does not belong to this member.' });
+      return;
+    }
+    paymentId = requestedId;
+  }
+
+  const activity = await ManualWhatsAppActivityModel.create({
+    member_db_id: memberDbId,
+    member_id: member.member_id,
+    member_name: member.full_name,
+    subscription_id: subscriptionId,
+    payment_id: paymentId,
+    message_type: body.message_type,
+    message_body: messageBody,
+    phone_number: phone,
+    admin_id: req.admin.id,
+    messaging_mode: mode,
+    status: 'whatsapp_opened',
+  });
+  res.status(201).json({
+    activity: {
+      id: String(activity._id),
+      member_db_id: memberDbId,
+      member_id: member.member_id,
+      member_name: member.full_name,
+      message_type: activity.message_type,
+      message_body: activity.message_body,
+      phone_number: phone,
+      admin_id: req.admin.id,
+      messaging_mode: mode,
+      status: activity.status,
+      created_at: activity.created_at,
+    },
+  });
+}));
+
+adminRouter.post('/manual-whatsapp/history/:id/confirm', mutation(async (req: AuthenticatedRequest, res) => {
+  const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    res.status(404).json({ error: 'Manual WhatsApp activity not found.' });
+    return;
+  }
+  if (!req.admin?.id || !isValidObjectId(req.admin.id)) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const activity = await ManualWhatsAppActivityModel.findOneAndUpdate(
+    { _id: id, status: 'whatsapp_opened' },
+    { $set: { status: 'manually_confirmed_sent', confirmed_by: req.admin.id, confirmed_at: new Date() } },
+    { new: true },
+  ).lean();
+  if (!activity) {
+    const existing = await ManualWhatsAppActivityModel.findById(id).select('status').lean();
+    if (!existing) {
+      res.status(404).json({ error: 'Manual WhatsApp activity not found.' });
+      return;
+    }
+    if (existing.status !== 'manually_confirmed_sent') {
+      res.status(409).json({ error: 'This activity cannot be marked as sent.' });
+      return;
+    }
+  }
+  res.json({ ok: true, status: 'manually_confirmed_sent' });
+}));
+
 // 9. SETTINGS & WEBSITE INQUIRIES
 adminRouter.get('/settings', route(async (_req, res) => {
   const settings = await GymSettingsModel.findOne({ singleton_key: 'default' }).lean();
@@ -2026,7 +2283,10 @@ adminRouter.get('/settings', route(async (_req, res) => {
   const schedulerRuns = await SchedulerRunModel.find().sort({ run_date_ist: -1 }).limit(10).lean();
 
   res.json({
-    settings,
+    settings: settings ? {
+      ...settings,
+      whatsapp_messaging_mode: normalizeWhatsAppMessagingMode(settings.whatsapp_messaging_mode),
+    } : settings,
     devices,
     inquiries,
     schedulerRuns,

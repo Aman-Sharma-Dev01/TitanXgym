@@ -151,6 +151,11 @@ const gymSettingsSchema = new Schema(
     contact_sync_error: String,
     resend_usage: Schema.Types.Mixed,
     reminder_hour_ist: { type: Number, default: 9 },
+    whatsapp_messaging_mode: {
+      type: String,
+      enum: ['manual', 'automatic', 'disabled'],
+      default: 'manual',
+    },
     whatsapp_api_version: { type: String, default: 'v21.0' },
     whatsapp_phone_number_id: { type: String, default: null },
     whatsapp_waba_id: { type: String, default: null },
@@ -268,6 +273,51 @@ const dispatchGateSchema = new Schema({
   _id: String, owner: String, lease_until: Date, next_at: Date,
 });
 export const DispatchGateModel = mongoose.models.DispatchGate || mongoose.model('DispatchGate', dispatchGateSchema);
+
+const manualWhatsAppTemplateSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true, index: true },
+    name: { type: String, required: true },
+    body: { type: String, required: true, maxlength: 4096 },
+  },
+  { collection: 'manual_whatsapp_templates', timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
+);
+
+const manualWhatsAppActivitySchema = new Schema(
+  {
+    member_db_id: { type: Schema.Types.ObjectId, ref: 'Member', required: true, index: true },
+    member_id: { type: String, required: true },
+    member_name: { type: String, required: true },
+    subscription_id: { type: Schema.Types.ObjectId, ref: 'Subscription', default: null },
+    payment_id: { type: Schema.Types.ObjectId, ref: 'Payment', default: null },
+    message_type: {
+      type: String,
+      enum: ['welcome', 'expiry_soon', 'expired', 'expired_renewal', 'renewal_confirmation', 'payment_confirmation', 'pending_payment', 'custom'],
+      required: true,
+    },
+    message_body: { type: String, required: true, maxlength: 4096 },
+    phone_number: { type: String, required: true },
+    admin_id: { type: Schema.Types.ObjectId, ref: 'Admin', required: true, index: true },
+    messaging_mode: { type: String, enum: ['manual', 'automatic'], required: true },
+    status: {
+      type: String,
+      enum: ['whatsapp_opened', 'manually_confirmed_sent'],
+      default: 'whatsapp_opened',
+      index: true,
+    },
+    confirmed_by: { type: Schema.Types.ObjectId, ref: 'Admin', default: null },
+    confirmed_at: { type: Date, default: null },
+  },
+  { collection: 'manual_whatsapp_activities', timestamps: { createdAt: 'created_at', updatedAt: 'updated_at' } },
+);
+manualWhatsAppActivitySchema.index({ created_at: -1 });
+
+export const ManualWhatsAppTemplateModel =
+  mongoose.models.ManualWhatsAppTemplate ||
+  mongoose.model('ManualWhatsAppTemplate', manualWhatsAppTemplateSchema);
+export const ManualWhatsAppActivityModel =
+  mongoose.models.ManualWhatsAppActivity ||
+  mongoose.model('ManualWhatsAppActivity', manualWhatsAppActivitySchema);
 
 const usageSchema = new Schema({
   _id: String, day: String, daily: Number, monthly: Number, expires: { type: Date, expires: 0 },
